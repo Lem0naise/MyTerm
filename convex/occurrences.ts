@@ -43,6 +43,17 @@ async function findOccurrence(
     .unique();
 }
 
+/** The occurrence's linked catch-up task, when it still exists for this user. */
+async function getLinkedTodo(
+  ctx: MutationCtx,
+  userId: Id<"users">,
+  occurrence: Doc<"occurrences"> | null,
+) {
+  if (!occurrence?.todoId) return undefined;
+  const todo = await ctx.db.get(occurrence.todoId);
+  return todo && todo.userId === userId ? todo : undefined;
+}
+
 function requireDate(date: string): string {
   if (!isYmd(date)) throw new Error("Invalid date");
   return date;
@@ -113,14 +124,16 @@ export const setStatus = mutation({
     requireDate(date);
 
     const existing = await findOccurrence(ctx, userId, eventId, date);
+    // A dangling link from an older build must not keep the lecture stuck.
+    const linkedTodo = await getLinkedTodo(ctx, userId, existing);
 
-    if (status === "skipped" && existing?.todoId) {
+    if (status === "skipped" && linkedTodo) {
       throw new Error("Remove the catch-up task before skipping this lecture.");
     }
 
     // Reopening a lecture whose catch-up task still exists returns it to "todo".
     const finalStatus =
-      status === "pending" && existing?.todoId ? "todo" : status;
+      status === "pending" && linkedTodo ? "todo" : status;
 
     let occurrenceId: Id<"occurrences">;
     if (existing) {
@@ -128,6 +141,7 @@ export const setStatus = mutation({
       await ctx.db.patch(occurrenceId, {
         status: finalStatus,
         completedAt: status === "done" ? Date.now() : undefined,
+        todoId: linkedTodo ? existing.todoId : undefined,
       });
     } else {
       occurrenceId = await ctx.db.insert("occurrences", {
@@ -139,8 +153,13 @@ export const setStatus = mutation({
       });
     }
 
-    if (existing?.todoId) {
-      await setTodoCompleted(ctx, userId, existing.todoId, finalStatus === "done");
+    if (linkedTodo) {
+      await setTodoCompleted(
+        ctx,
+        userId,
+        linkedTodo._id,
+        finalStatus === "done",
+      );
     }
 
     return { occurrenceId, status: finalStatus };
@@ -278,8 +297,24 @@ export const processMissedEvents = mutation({
 
       for (const date of dates) {
         const existing = await findOccurrence(ctx, userId, event._id, date);
-        if (!isCatchupCandidate(existing?.status)) continue;
-        if (existing?.todoId) continue;
+        if (existing) {
+          const linkedTodo = await getLinkedTodo(ctx, userId, existing);
+          // "todo" with no live task means an older build deleted the task
+          // without recording it: treat it as skipped, never regenerate it.
+          if (existing.status === "todo" && !linkedTodo) {
+            await ctx.db.patch(existing._id, {
+              status: "skipped",
+              todoId: undefined,
+              completedAt: undefined,
+            });
+            continue;
+          }
+          if (!isCatchupCandidate(existing.status)) continue;
+          if (linkedTodo) continue;
+          if (existing.todoId) {
+            await ctx.db.patch(existing._id, { todoId: undefined });
+          }
+        }
 
         // Ignore events that are outside the event's active range (the pure
         // helper already checks this, but one-off/recurring data can be odd).

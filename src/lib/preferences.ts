@@ -22,7 +22,7 @@ export const DEFAULT_PREFERENCES: Preferences = {
   dailyGoals: {},
 };
 
-function clampLookback(value: number): number {
+export function clampLookback(value: number): number {
   if (!Number.isFinite(value)) return DEFAULT_CATCHUP_LOOKBACK_DAYS;
   return Math.min(60, Math.max(1, Math.round(value)));
 }

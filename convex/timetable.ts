@@ -169,14 +169,28 @@ export const create = mutation({
       if (args.dayOfWeek === undefined || args.dayOfWeek < 0 || args.dayOfWeek > 6) {
         throw new Error("Invalid day of week");
       }
+      // Both views need a start date: without it the event is invisible on the
+      // timetable while still looking eligible for catch-up generation.
       optionalDate(args.recurrenceStart, "recurrence start");
       optionalDate(args.recurrenceEnd, "recurrence end");
+      if (!args.recurrenceStart) throw new Error("Recurrence start is required");
+      if (
+        args.recurrenceEnd &&
+        args.recurrenceEnd < args.recurrenceStart
+      ) {
+        throw new Error("Recurrence end is before the start");
+      }
     } else {
       optionalDate(args.specificDate, "date");
+      if (!args.specificDate) throw new Error("Date is required");
     }
     if (args.moduleId) {
       const mod = await ctx.db.get(args.moduleId);
       if (!mod || mod.userId !== userId) throw new Error("Module not found");
+    }
+    if (args.icalFeedId) {
+      const feed = await ctx.db.get(args.icalFeedId);
+      if (!feed || feed.userId !== userId) throw new Error("Feed not found");
     }
     return await ctx.db.insert("timetableEvents", {
       ...args,

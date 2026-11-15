@@ -29,6 +29,14 @@ function playChime(descending = false) {
         osc.stop(t + 0.35);
       });
     }
+
+    // Browsers cap live AudioContexts, so release this one once it is silent.
+    const totalMs = (repeats * (chimeDuration + gap) + 0.5) * 1000;
+    window.setTimeout(() => {
+      void ctx.close().catch(() => {
+        // Already closed.
+      });
+    }, totalMs);
   } catch {
     // Audio not available
   }

@@ -4,6 +4,7 @@ import { useTaskEditor } from "../tasks/taskModalsContext";
 import type { TimetableEvent } from "../../lib/types";
 import { CalendarIcon } from "../icons";
 import { EmptyState, Spinner } from "../ui/Feedback";
+import { useConfirm } from "../ui/confirmContext";
 import { EventCard } from "../schedule/EventCard";
 import { PanelCard } from "./PanelCard";
 
@@ -20,6 +21,7 @@ export function SchedulePanel({
   const { events, loading } = useTimetableForDate(todayStr, dayOfWeek);
   const actions = useEventActions();
   const { openEditTask } = useTaskEditor();
+  const confirm = useConfirm();
 
   const currentTime = `${String(now.getHours()).padStart(2, "0")}:${String(
     now.getMinutes(),
@@ -30,6 +32,17 @@ export function SchedulePanel({
 
   const handleEditTodo = (event: TimetableEvent) => {
     if (event.occurrence?.linkedTodo) openEditTask(event.occurrence.linkedTodo);
+  };
+
+  const handleRemoveTodo = async (event: TimetableEvent) => {
+    const ok = await confirm({
+      title: "Remove the catch-up task?",
+      message: `"${event.occurrence?.linkedTodo?.title ?? event.title}" will be deleted and the lecture marked as skipped.`,
+      confirmLabel: "Remove",
+      danger: true,
+    });
+    if (!ok) return;
+    void actions.removeTodo(event._id, todayStr);
   };
 
   return (
@@ -71,6 +84,7 @@ export function SchedulePanel({
               }
               onAddTodo={() => void actions.addTodo(event._id, todayStr, todayStr)}
               onEditTodo={() => handleEditTodo(event)}
+              onRemoveTodo={() => void handleRemoveTodo(event)}
               onSkip={() => void actions.setStatus(event._id, todayStr, "skipped")}
               onRestore={() =>
                 void actions.setStatus(event._id, todayStr, "pending")

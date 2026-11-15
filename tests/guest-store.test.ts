@@ -3,7 +3,7 @@ import {
   createMemoryStorage,
   PersistentStore,
 } from "../src/data/guestStore";
-import { applyTodoPatch } from "../src/data/guestTodos";
+import { applyGuestReorder, applyTodoPatch } from "../src/data/guestTodos";
 import type { Todo } from "../src/lib/types";
 
 const baseTodo: Todo = {
@@ -91,5 +91,32 @@ describe("guest todo patch semantics", () => {
     expect(progress.manualProgress).toBe(100);
     const subtasks = applyTodoPatch(baseTodo, { subTasks: [] });
     expect(subtasks.subTasks).toEqual([]);
+  });
+});
+
+describe("guest manual reorder", () => {
+  const todo = (id: string): Todo => ({ ...baseTodo, _id: id, title: id });
+
+  it("moves the reordered items and leaves the others in order", () => {
+    const next = applyGuestReorder(
+      [todo("a"), todo("b"), todo("c"), todo("d")],
+      [
+        { id: "d", manualOrder: 0 },
+        { id: "b", manualOrder: 1 },
+      ],
+    );
+    expect(next.map((item) => item._id)).toEqual(["d", "b", "a", "c"]);
+  });
+
+  it("keeps the requested order for the whole reordered group", () => {
+    const next = applyGuestReorder(
+      [todo("a"), todo("b"), todo("c")],
+      [
+        { id: "c", manualOrder: 0 },
+        { id: "a", manualOrder: 1 },
+        { id: "b", manualOrder: 2 },
+      ],
+    );
+    expect(next.map((item) => item._id)).toEqual(["c", "a", "b"]);
   });
 });

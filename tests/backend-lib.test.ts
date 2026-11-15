@@ -14,6 +14,14 @@ import {
   normalizeLookbackDays,
   pastOccurrenceDates,
 } from "../convex/lib/catchup";
+import {
+  disambiguateUids,
+  hasValidIcsSchedule,
+  pairIcsEvents,
+  type IncomingIcsEvent,
+  type StoredIcsEvent,
+} from "../convex/lib/ics";
+import { isSafeModulePattern, matchesPattern } from "../convex/lib/patterns";
 
 describe("convex calendar helpers", () => {
   it("round-trips calendar dates without timezone shifts", () => {
@@ -95,5 +103,120 @@ describe("catch-up task helpers", () => {
     expect(
       pastOccurrenceDates({ ...event, specificDate: "2026-01-01" }, "2026-03-12", 14),
     ).toEqual([]);
+  });
+
+  it("ignores recurring events with no start date", () => {
+    // Such an event cannot be rendered on the timetable, so it must not create
+    // catch-up tasks either.
+    const dates = pastOccurrenceDates(
+      { title: "Maths", isRecurring: true, dayOfWeek: 4 },
+      "2026-03-12",
+      14,
+    );
+    expect(dates).toEqual([]);
+  });
+});
+
+describe("module pattern safety", () => {
+  it("accepts normal title patterns", () => {
+    expect(isSafeModulePattern("HOC")).toBe(true);
+    expect(isSafeModulePattern("(HOC|MLT)")).toBe(true);
+    expect(isSafeModulePattern("Web.*Cloud")).toBe(true);
+  });
+
+  it("rejects catastrophic and oversized patterns", () => {
+    expect(isSafeModulePattern("(a+)+")).toBe(false);
+    expect(isSafeModulePattern("(a*)*")).toBe(false);
+    expect(isSafeModulePattern("(a|aa)+")).toBe(false);
+    expect(isSafeModulePattern("x".repeat(201))).toBe(false);
+    expect(isSafeModulePattern("")).toBe(false);
+    expect(isSafeModulePattern(42)).toBe(false);
+  });
+
+  it("matches case-insensitively and never runs unsafe patterns", () => {
+    expect(matchesPattern("hoc", "HOC Lecture")).toBe(true);
+    expect(matchesPattern("(a+)+", "aaaa")).toBe(false);
+    expect(matchesPattern("(", "anything")).toBe(false);
+  });
+});
+
+describe("ics import identity", () => {
+  const weekly: IncomingIcsEvent = {
+    uid: "u1",
+    title: "HOC Lecture",
+    startTime: "09:00",
+    endTime: "10:00",
+    isRecurring: true,
+    dayOfWeek: 2,
+    recurrenceStart: "2026-01-01",
+  };
+  const moved: IncomingIcsEvent = {
+    uid: "u2",
+    title: "HOC Lecture",
+    startTime: "09:00",
+    endTime: "10:00",
+    isRecurring: false,
+    specificDate: "2026-03-10",
+  };
+
+  it("rejects schedules the timetable cannot render", () => {
+    expect(hasValidIcsSchedule(weekly)).toBe(true);
+    expect(hasValidIcsSchedule({ ...weekly, recurrenceStart: undefined })).toBe(
+      false,
+    );
+    expect(hasValidIcsSchedule({ ...weekly, dayOfWeek: 9 })).toBe(false);
+    expect(hasValidIcsSchedule({ ...weekly, startTime: "9:00" })).toBe(false);
+    expect(hasValidIcsSchedule({ ...weekly, endTime: "25:00" })).toBe(false);
+    expect(hasValidIcsSchedule(moved)).toBe(true);
+    expect(hasValidIcsSchedule({ ...moved, specificDate: undefined })).toBe(
+      false,
+    );
+  });
+
+  it("gives repeated UIDs a stable per-file suffix", () => {
+    const events = [
+      { uid: "a" },
+      { uid: "a" },
+      { uid: "b" },
+      { uid: "a" },
+    ];
+    disambiguateUids(events);
+    expect(events.map((event) => event.uid)).toEqual([
+      "a",
+      "a#dup2",
+      "b",
+      "a#dup3",
+    ]);
+  });
+
+  it("never pairs two incoming events with the same existing row", () => {
+    const existing: StoredIcsEvent[] = [
+      { _id: "row-1", icalUid: "u1", ...weekly },
+      { _id: "row-2", icalUid: "u2", ...moved },
+    ];
+    // Both carry the same UID (a feed with recurrence overrides).
+    const pairs = pairIcsEvents(existing, [
+      { ...weekly, uid: "u1" },
+      { ...moved, uid: "u1" },
+    ]);
+    expect(pairs.map((row) => row?._id)).toEqual(["row-1", "row-2"]);
+  });
+
+  it("falls back to the schedule signature for UID-less feeds", () => {
+    const existing: StoredIcsEvent[] = [
+      { _id: "row-1", ...moved, uid: undefined, specificDate: "2026-03-10" },
+    ];
+    const pairs = pairIcsEvents(existing, [
+      { ...moved, uid: "brand-new-uid" },
+    ]);
+    expect(pairs[0]?._id).toBe("row-1");
+  });
+
+  it("leaves unmatched events without a row to patch", () => {
+    const existing: StoredIcsEvent[] = [
+      { _id: "row-1", icalUid: "old", ...weekly },
+    ];
+    const pairs = pairIcsEvents(existing, [moved]);
+    expect(pairs[0]).toBeUndefined();
   });
 });

@@ -1,5 +1,10 @@
 import { useEffect, useId, useRef, type ReactNode } from "react";
 import { cx } from "../../lib/cx";
+import {
+  lockBodyScroll,
+  unlockBodyScroll,
+  useTopmostDialog,
+} from "../../hooks/useTopmostDialog";
 import { IconButton } from "./Button";
 
 const SIZE_CLASS = {
@@ -32,22 +37,14 @@ export function Modal({
   const autoTitleId = useId();
   const titleId = labelledBy ?? `modal-title-${autoTitleId}`;
 
+  useTopmostDialog(onClose);
+
+  // Mount-only: re-running on every data update would steal focus from inputs.
   useEffect(() => {
-    const previousOverflow = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
+    lockBodyScroll();
     panelRef.current?.focus();
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        event.stopPropagation();
-        onClose();
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => {
-      window.removeEventListener("keydown", onKeyDown);
-      document.body.style.overflow = previousOverflow;
-    };
-  }, [onClose]);
+    return unlockBodyScroll;
+  }, []);
 
   return (
     <div className="fixed inset-0 z-[60] flex items-end justify-center sm:items-center">

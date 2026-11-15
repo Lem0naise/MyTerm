@@ -8,6 +8,7 @@ import type { MutationCtx } from "../_generated/server";
 import type { Id } from "../_generated/dataModel";
 
 export interface DeletedTodoLike {
+  _id: Id<"todos">;
   userId: Id<"users">;
   sourceOccurrenceId?: Id<"occurrences">;
 }
@@ -25,6 +26,9 @@ export async function clearOccurrenceForDeletedTodo(
   if (!occurrenceId) return;
   const occurrence = await ctx.db.get(occurrenceId);
   if (!occurrence || occurrence.userId !== todo.userId) return;
+  // Older builds could leave several tasks pointing at one occurrence; only the
+  // task the occurrence actually links to may change its state.
+  if (occurrence.todoId && occurrence.todoId !== todo._id) return;
 
   if (occurrence.status === "todo") {
     await ctx.db.patch(occurrenceId, {

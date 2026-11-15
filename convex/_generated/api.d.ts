@@ -16,6 +16,8 @@ import type * as ignored from "../ignored.js";
 import type * as lib_catchup from "../lib/catchup.js";
 import type * as lib_cleanup from "../lib/cleanup.js";
 import type * as lib_dates from "../lib/dates.js";
+import type * as lib_ics from "../lib/ics.js";
+import type * as lib_patterns from "../lib/patterns.js";
 import type * as moduleMatcher from "../moduleMatcher.js";
 import type * as modules from "../modules.js";
 import type * as occurrences from "../occurrences.js";
@@ -39,6 +41,8 @@ declare const fullApi: ApiFromModules<{
   "lib/catchup": typeof lib_catchup;
   "lib/cleanup": typeof lib_cleanup;
   "lib/dates": typeof lib_dates;
+  "lib/ics": typeof lib_ics;
+  "lib/patterns": typeof lib_patterns;
   moduleMatcher: typeof moduleMatcher;
   modules: typeof modules;
   occurrences: typeof occurrences;

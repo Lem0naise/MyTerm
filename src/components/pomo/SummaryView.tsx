@@ -21,6 +21,9 @@ import { Badge, Card, EmptyState, SectionTitle } from "../ui/Feedback";
 
 const RANGE_KEY = "unitrack:pomo:summaryRange";
 
+/** A subject row; `aggregate` marks the folded "Other" bucket, not a real topic. */
+type SubjectRow = TopicStat & { aggregate?: boolean };
+
 function loadRange(): StatsRange {
   try {
     return normalizeStatsRange(localStorage.getItem(RANGE_KEY));
@@ -77,19 +80,25 @@ export function SummaryView({
     return colors;
   }, [stats.topics]);
 
-  const subjectRows = useMemo<TopicStat[]>(() => {
+  const subjectRows = useMemo<SubjectRow[]>(() => {
     if (stats.topics.length <= 10) return stats.topics;
     const top = stats.topics.slice(0, 10);
-    const rest = stats.topics.slice(10);
+    const restMinutes = stats.topics
+      .slice(10)
+      .reduce((sum, topic) => sum + topic.minutes, 0);
     return [
       ...top,
       {
         name: "Other",
-        minutes: rest.reduce((sum, topic) => sum + topic.minutes, 0),
-        share: Math.max(0, 100 - top.reduce((sum, topic) => sum + topic.share, 0)),
+        minutes: restMinutes,
+        share:
+          stats.totalMinutes > 0
+            ? Math.round((restMinutes / stats.totalMinutes) * 100)
+            : 0,
+        aggregate: true,
       },
     ];
-  }, [stats.topics]);
+  }, [stats.topics, stats.totalMinutes]);
 
   const includeYear =
     range === "all" ||
@@ -225,13 +234,12 @@ export function SummaryView({
             Subjects
           </SectionTitle>
           <div className="space-y-2">
-            {subjectRows.map((topic) => {
-              const color =
-                topic.name === "Other"
-                  ? "#d6d3d1"
-                  : (topicColors.get(topic.name) ?? "#d6d3d1");
+            {subjectRows.map((topic, index) => {
+              const color = topic.aggregate
+                ? "#d6d3d1"
+                : (topicColors.get(topic.name) ?? "#d6d3d1");
               return (
-                <div key={topic.name} className="flex items-center gap-2">
+                <div key={`${topic.name}-${index}`} className="flex items-center gap-2">
                   <span
                     className="h-2.5 w-2.5 flex-shrink-0 rounded-full"
                     style={{ backgroundColor: color }}
@@ -328,9 +336,7 @@ export function SummaryView({
                     <div className="flex h-3.5 overflow-hidden rounded-full bg-cream-100">
                       {day.topics.map((topic) => {
                         const color =
-                          topic.name === "Other"
-                            ? "#d6d3d1"
-                            : (topicColors.get(topic.name) ?? "#d6d3d1");
+                          topicColors.get(topic.name) ?? "#d6d3d1";
                         const width =
                           daily.maxDayMinutes > 0
                             ? (topic.minutes / daily.maxDayMinutes) * 100

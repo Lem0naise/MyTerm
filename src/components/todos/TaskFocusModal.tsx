@@ -14,6 +14,11 @@ import {
   isSnoozed,
 } from "../../lib/tasks";
 import type { Todo } from "../../lib/types";
+import {
+  lockBodyScroll,
+  unlockBodyScroll,
+  useTopmostDialog,
+} from "../../hooks/useTopmostDialog";
 import { Linkify } from "../ui/Linkify";
 import {
   CheckIcon,
@@ -75,23 +80,14 @@ export function TaskFocusModal({
   const overEstimate = estimateRatio > 1;
 
   // Mount-only: lock the page and move focus into the dialog. Escape is wired
-  // separately so typing/range updates don't re-focus the panel.
+  // through the shared dialog stack so a confirm above it closes first.
   useEffect(() => {
-    const previousOverflow = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
+    lockBodyScroll();
     panelRef.current?.focus();
-    return () => {
-      document.body.style.overflow = previousOverflow;
-    };
+    return unlockBodyScroll;
   }, []);
 
-  useEffect(() => {
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
-    };
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [onClose]);
+  useTopmostDialog(onClose);
 
   return (
     <div className="fixed inset-0 z-[60] flex items-end sm:items-center justify-center">

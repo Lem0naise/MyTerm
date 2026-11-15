@@ -73,6 +73,8 @@ convex/                       Backend (deployed separately)
   lib/dates.ts                Timezone-independent calendar-date helpers
   lib/catchup.ts              Pure missed-lecture window/title helpers
   lib/cleanup.ts              Shared event/todo unlink + cascade helpers
+  lib/ics.ts                  Pure ICS identity/pairing + schedule validation
+  lib/patterns.ts             Module regex safety (length + ReDoS shapes)
   timetable.ts                Events, feeds, cascading deletes
   occurrences.ts              Occurrence state machine + catch-up tasks
   icsImport.ts                "use node" action: fetch + parse iCal (timezone-aware)
@@ -110,7 +112,8 @@ src/
     settings/                 Timetable/Modules/Focus/Data sections + guest import
     Auth.tsx, Nav.tsx, SettingsView.tsx, AccountPanel.tsx, Brand.tsx,
     ErrorBoundary.tsx, GlobalHotkeys.tsx, icons.tsx
-  hooks/                      useGuestMode, useLocalCache, useGroupCollapse, useHashTab, useTodayLocal
+  hooks/                      useGuestMode, useLocalCache, useGroupCollapse, useHashTab,
+                              useTodayLocal, useTopmostDialog
   lib/                        types.ts, tasks.ts, pomo.ts, cycle.ts, preferences.ts,
                               timetableStatus.ts, moduleColors.ts, date.ts,
                               duration.ts, brand.ts, linkify.tsx, cx.ts
@@ -203,6 +206,13 @@ anchors, cross-tab sync). Do not add narration-only comments.
 - Deleting a timetable event/feed or re-importing a feed **preserves task
   content** and only unlinks it (`convex/lib/cleanup.ts`). ICS re-import is an
   upsert by `(icalFeedId, icalUid)` so event ids and occurrence history survive.
+  UIDs are disambiguated per file and existing rows are **consumed** while
+  pairing (`convex/lib/ics.ts`), because a feed may repeat a UID (recurrence
+  overrides). Schedule edits are reconciled: a moved one-off event's occurrence
+  row moves with it.
+- `timetable.create` requires `recurrenceStart` for recurring events and
+  `specificDate` for one-offs; the timetable and catch-up logic must agree on
+  which schedules exist, otherwise tasks are generated for invisible events.
 - The catch-up processor (`occurrences.processMissedEvents`) is idempotent,
   handles recurring and one-off past events, and respects the device preference
   `autoCatchup` / `catchupLookbackDays` (App triggers it once per user per day).
@@ -216,8 +226,10 @@ anchors, cross-tab sync). Do not add narration-only comments.
   events); authenticated actions use Convex. Never duplicate that branching in
   views.
 - `useLocalCache(key, liveData)` shows cached Convex data while offline.
-- Guest data import (`useGuestImport`) is one-time per account, atomic on the
-  server (`todos.importMany`, `pomo.importMany`), and keeps the local copy.
+- Guest data import (`useGuestImport`) is one-time per account, sent in chunks
+  and **idempotent on the server** (`todos.importMany` dedupes by
+  title+createdAt, `pomo.importMany` by session content), and keeps the local
+  copy. Sessions keep their task link via the guest→account id map.
 - Device preferences (`src/data/preferencesStore.ts`) drive focus lengths,
   splash sound, catch-up settings and **per-date focus goals**; they sync across
   tabs. Goals live in `preferences.dailyGoals` keyed by local YMD, default to 0,

@@ -2,6 +2,7 @@ import { query, mutation } from "./_generated/server";
 import { v } from "convex/values";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import { matchModuleByTitle } from "./moduleMatcher";
+import { assertSafePatterns } from "./lib/patterns";
 
 export const list = query({
   args: {},
@@ -26,6 +27,7 @@ export const create = mutation({
     if (!userId) throw new Error("Not authenticated");
     const trimmed = name.trim();
     if (!trimmed) throw new Error("Module name is required");
+    assertSafePatterns(patterns);
     return await ctx.db.insert("modules", {
       userId,
       name: trimmed,
@@ -55,6 +57,7 @@ export const update = mutation({
       patch.name = trimmed;
     }
     if (patterns !== undefined) {
+      assertSafePatterns(patterns);
       patch.patterns = patterns.map((p) => p.trim()).filter(Boolean);
     }
     if (color !== undefined) patch.color = color ?? undefined;

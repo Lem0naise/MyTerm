@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { useMutation, useQuery } from "convex/react";
 import { api } from "../../convex/_generated/api";
+import type { Id } from "../../convex/_generated/dataModel";
 import { useGuest } from "../hooks/useGuestMode";
 import { guestPomoStore } from "./guestPomo";
 import { guestTodoStore } from "./guestTodos";
@@ -9,6 +10,11 @@ import { errorMessage, useToast } from "./toastContext";
 
 const importedKey = (userId: string) => `unitrack:guest:imported:${userId}`;
 const promptedKey = (userId: string) => `unitrack:guest:import-prompted:${userId}`;
+
+// Guest libraries can be large, so send them in batches. Both mutations are
+// idempotent, which makes a retry (or a second tab) safe.
+const TODO_CHUNK = 200;
+const SESSION_CHUNK = 500;
 
 function readFlag(key: string): boolean {
   try {
@@ -74,13 +80,24 @@ export function useGuestImport() {
   const importAll = useCallback(async () => {
     if (!userId || busy) return;
     if (counts.todos === 0 && counts.sessions === 0) return;
+    // Read the flag fresh: the prompt and Settings→Data each hold a hook
+    // instance, and another tab may already have imported this browser.
+    if (readFlag(importedKey(userId))) {
+      setAlreadyImported(true);
+      setDismissed(true);
+      return;
+    }
     setBusy(true);
     try {
       let importedTodos = 0;
       let importedSessions = 0;
-      if (counts.todos > 0) {
-        importedTodos = await importTodos({
-          items: guestTodos.map((todo) => ({
+      // Guest task id → account task id, so imported sessions keep their link.
+      const accountIdByGuestId = new Map<string, Id<"todos">>();
+
+      for (let start = 0; start < guestTodos.length; start += TODO_CHUNK) {
+        const chunk = guestTodos.slice(start, start + TODO_CHUNK);
+        const result = await importTodos({
+          items: chunk.map((todo) => ({
             title: todo.title,
             description: todo.description,
             dueDate: todo.dueDate,
@@ -91,24 +108,36 @@ export function useGuestImport() {
             estimateMinutes: todo.estimateMinutes,
             focusDate: todo.focusDate,
             focusOrder: todo.focusOrder,
+            manualOrder: todo.manualOrder,
             snoozedUntil: todo.snoozedUntil,
             completed: todo.completed,
             completedAt: todo.completedAt,
             createdAt: todo.createdAt,
           })),
         });
+        importedTodos += result.imported;
+        result.ids.forEach((id, index) => {
+          if (id) accountIdByGuestId.set(chunk[index]._id, id);
+        });
       }
-      if (counts.sessions > 0) {
-        importedSessions = await importSessions({
-          items: guestSessions.map((session) => ({
+
+      for (let start = 0; start < guestSessions.length; start += SESSION_CHUNK) {
+        const chunk = guestSessions.slice(start, start + SESSION_CHUNK);
+        const result = await importSessions({
+          items: chunk.map((session) => ({
             date: session.date,
             time: session.time,
             minutes: session.minutes,
             topic: session.topic,
+            taskId: session.taskId
+              ? accountIdByGuestId.get(session.taskId)
+              : undefined,
             taskName: session.taskName,
           })),
         });
+        importedSessions += result.imported;
       }
+
       writeFlag(importedKey(userId));
       setAlreadyImported(true);
       setDismissed(true);

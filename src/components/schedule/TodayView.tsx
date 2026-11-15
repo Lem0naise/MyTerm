@@ -3,13 +3,15 @@ import { useGuest } from "../../hooks/useGuestMode";
 import { useEventActions } from "../../data/useEventActions";
 import { useTimetableForDate } from "../../data/useTimetableEvents";
 import { useTaskEditor } from "../tasks/taskModalsContext";
-import { addDaysLocal, getTodayLocal, startOfWeekLocal } from "../../lib/date";
+import { addDaysLocal, startOfWeekLocal } from "../../lib/date";
+import { useTodayLocal } from "../../hooks/useTodayLocal";
 import { STATUS_META } from "../../lib/timetableStatus";
 import type { TimetableEvent } from "../../lib/types";
 import { Button } from "../ui/Button";
 import { EmptyState, Spinner } from "../ui/Feedback";
 import { Modal } from "../ui/Modal";
 import { PageShell, PageHeader } from "../ui/PageShell";
+import { useConfirm } from "../ui/confirmContext";
 import { EventCard } from "./EventCard";
 import { WeekNav } from "./WeekNav";
 import { DayColumn } from "./DayColumn";
@@ -44,11 +46,12 @@ export function TodayView({
   onGoToTodos,
 }: {
   onGoToTodos: () => void;
-  initialDate?: string;
 }) {
   const { isGuest } = useGuest();
-  const todayStr = getTodayLocal();
-  const [selectedDate, setSelectedDate] = useState(todayStr);
+  const todayStr = useTodayLocal();
+  // `null` means "follow today", so a tab left open moves to the new day.
+  const [pickedDate, setPickedDate] = useState<string | null>(null);
+  const selectedDate = pickedDate ?? todayStr;
   const [viewMode, setViewMode] = useState<"day" | "week">("week");
   const [selectedEvent, setSelectedEvent] = useState<{
     event: TimetableEvent;
@@ -67,6 +70,7 @@ export function TodayView({
   );
   const actions = useEventActions();
   const { openEditTask } = useTaskEditor();
+  const confirm = useConfirm();
 
   const [now, setNow] = useState(new Date());
   useEffect(() => {
@@ -96,6 +100,18 @@ export function TodayView({
       openEditTask(event.occurrence.linkedTodo);
       closeSheet();
     }
+  };
+
+  const handleRemoveTodo = async (event: TimetableEvent, date: string) => {
+    const ok = await confirm({
+      title: "Remove the catch-up task?",
+      message: `"${event.occurrence?.linkedTodo?.title ?? event.title}" will be deleted and the lecture marked as skipped.`,
+      confirmLabel: "Remove",
+      danger: true,
+    });
+    if (!ok) return;
+    void actions.removeTodo(event._id, date);
+    closeSheet();
   };
 
   const handleSkip = (event: TimetableEvent, date: string) => {
@@ -134,6 +150,7 @@ export function TodayView({
     onToggleDone: () => handleToggleDone(event, date),
     onAddTodo: () => handleAddTodo(event, date),
     onEditTodo: () => handleEditTodo(event),
+    onRemoveTodo: () => void handleRemoveTodo(event, date),
     onSkip: () => handleSkip(event, date),
     onRestore: () => handleRestore(event, date),
   });
@@ -144,9 +161,9 @@ export function TodayView({
         weekDays={days}
         selectedDate={selectedDate}
         todayStr={todayStr}
-        onSelectDay={setSelectedDate}
-        onPrevWeek={() => setSelectedDate(addDaysLocal(selectedDate, -7))}
-        onNextWeek={() => setSelectedDate(addDaysLocal(selectedDate, 7))}
+        onSelectDay={(date) => setPickedDate(date === todayStr ? null : date)}
+        onPrevWeek={() => setPickedDate(addDaysLocal(selectedDate, -7))}
+        onNextWeek={() => setPickedDate(addDaysLocal(selectedDate, 7))}
       />
 
       <PageHeader

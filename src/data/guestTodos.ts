@@ -81,6 +81,29 @@ function applyBulkEdit(todo: Todo, edit: Omit<BulkTodoEdit, "id">): Todo {
   return applyTodoPatch(todo, patch);
 }
 
+/**
+ * Applies drag-to-reorder positions to the stored array. The guest list renders
+ * in store order for "manual" sort, so the array itself has to move; items the
+ * reorder did not mention keep their relative order.
+ */
+export function applyGuestReorder(
+  todos: Todo[],
+  updates: { id: string; manualOrder: number }[],
+): Todo[] {
+  const order = new Map(updates.map((update) => [update.id, update.manualOrder]));
+  return todos
+    .map((todo, index) => ({ todo, index }))
+    .sort((a, b) => {
+      const orderA = order.get(a.todo._id);
+      const orderB = order.get(b.todo._id);
+      if (orderA === undefined && orderB === undefined) return a.index - b.index;
+      if (orderA === undefined) return 1;
+      if (orderB === undefined) return -1;
+      return orderA - orderB;
+    })
+    .map(({ todo }) => todo);
+}
+
 export function useGuestTodos(active: boolean) {
   const stores = useStoreValue(guestTodoStore);
 
@@ -137,10 +160,11 @@ export function useGuestTodos(active: boolean) {
 
   const reorder = useCallback(
     (updates: { id: string; manualOrder: number }[]) => {
+      const order = new Map(updates.map((update) => [update.id, update.manualOrder]));
       guestTodoStore.set((prev) =>
-        prev.map((todo) => {
-          const found = updates.find((update) => update.id === todo._id);
-          return found ? { ...todo, manualOrder: found.manualOrder } : todo;
+        applyGuestReorder(prev, updates).map((todo) => {
+          const manualOrder = order.get(todo._id);
+          return manualOrder === undefined ? todo : { ...todo, manualOrder };
         }),
       );
     },

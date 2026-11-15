@@ -67,7 +67,9 @@ export function pastOccurrenceDates(
   const dates: string[] = [];
 
   if (event.isRecurring) {
-    if (event.dayOfWeek === undefined) return dates;
+    // Without a start date the series has no known extension; the timetable
+    // view cannot render such an event either, so never generate tasks for it.
+    if (event.dayOfWeek === undefined || !event.recurrenceStart) return dates;
     for (let offset = days; offset >= 1; offset--) {
       const date = addDaysYmd(today, -offset);
       if (dayOfWeekYmd(date) !== event.dayOfWeek) continue;

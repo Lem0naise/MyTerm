@@ -39,6 +39,7 @@ import { useTodos } from "./data/useTodos";
 import { usePreferences } from "./data/preferencesStore";
 import { getTodayLocal } from "./lib/date";
 import { useHashTab } from "./hooks/useHashTab";
+import { useTodayLocal } from "./hooks/useTodayLocal";
 import { GuestContext } from "./hooks/useGuestMode";
 import { ToastProvider } from "./data/toast";
 import { Spinner } from "./components/ui/Feedback";
@@ -76,6 +77,9 @@ function MainAppBody({
   const prefs = usePreferences();
   const autoCatchup = prefs.autoCatchup;
   const lookbackDays = prefs.catchupLookbackDays;
+  // Refreshes the whole tree at local midnight so date-labelled UI and the
+  // daily catch-up pass roll over in a tab that is left open.
+  const today = useTodayLocal();
 
   const todoData = useTodos({ includeCompleted: false });
   const todoBadge =
@@ -111,16 +115,15 @@ function MainAppBody({
   const processMissed = useMutation(api.occurrences.processMissedEvents);
   useEffect(() => {
     if (isGuest || !viewerId || !autoCatchup) return;
-    const todayStr = getTodayLocal();
     // Scoped per user so a second account in this browser still runs.
-    const key = `unitrack:processed:${viewerId}:${todayStr}`;
+    const key = `unitrack:processed:${viewerId}:${today}`;
     try {
       if (localStorage.getItem(key)) return;
     } catch {
       // Storage unavailable: still try, idempotent server side.
     }
     let cancelled = false;
-    processMissed({ today: todayStr, lookbackDays })
+    processMissed({ today, lookbackDays })
       .then((created) => {
         if (cancelled) return;
         try {
@@ -141,7 +144,7 @@ function MainAppBody({
     return () => {
       cancelled = true;
     };
-  }, [processMissed, isGuest, viewerId, autoCatchup, lookbackDays, push]);
+  }, [processMissed, isGuest, viewerId, autoCatchup, lookbackDays, push, today]);
 
   const handleSignOut = async () => {
     // Drop cached account data so a different account can't briefly see it.
@@ -169,6 +172,20 @@ function MainAppBody({
       startPomoForTask(task);
     }
     setActiveTab("focus");
+    setPomoTick((t) => t + 1);
+  };
+
+  const handleSplashSkip = () => {
+    const active = getTimerInstance();
+    // Any tab may dismiss the splash (the work session was saved when the phase
+    // completed), but only once: a second click or a synced tab must not skip
+    // the phase that has just started.
+    if (!active?.isInSplash()) return;
+    if (active.exitSplash()) {
+      persist();
+    } else {
+      stopTimer();
+    }
     setPomoTick((t) => t + 1);
   };
 
@@ -281,18 +298,7 @@ function MainAppBody({
         )}
       </div>
 
-      {timer?.isInSplash() && (
-        <SplashScreen onSkip={() => {
-          // Followers only render the splash; the owner drives the advance.
-          if (!isTimerOwner()) return;
-          if (timer.exitSplash()) {
-            persist();
-          } else {
-            stopTimer();
-          }
-          setPomoTick((t) => t + 1);
-        }} />
-      )}
+      {timer?.isInSplash() && <SplashScreen onSkip={handleSplashSkip} />}
     </div>
     </TaskModalsProvider>
   );

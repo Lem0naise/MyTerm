@@ -3,6 +3,10 @@ import { useAction, useMutation, useQuery } from "convex/react";
 import { api } from "../../../convex/_generated/api";
 import type { Id } from "../../../convex/_generated/dataModel";
 import { getTodayLocal } from "../../lib/date";
+import {
+  DEFAULT_CATCHUP_LOOKBACK_DAYS,
+  clampLookback,
+} from "../../lib/preferences";
 import type { Feed } from "../../lib/types";
 import { useToast } from "../../data/toastContext";
 import { updatePreferences, usePreferences } from "../../data/preferencesStore";
@@ -304,7 +308,10 @@ export function TimetableSettings() {
                 value={prefs.catchupLookbackDays}
                 onChange={(event) =>
                   updatePreferences({
-                    catchupLookbackDays: Number(event.target.value) || 14,
+                    catchupLookbackDays: clampLookback(
+                      Number(event.target.value) ||
+                        DEFAULT_CATCHUP_LOOKBACK_DAYS,
+                    ),
                   })
                 }
                 className="w-16 px-2 py-1 text-center"

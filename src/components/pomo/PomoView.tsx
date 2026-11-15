@@ -42,6 +42,7 @@ import {
   addBreakToCycle,
   addTaskToCycle,
   createEmptyCycle,
+  isBlankWorkBlock,
   undoLastBlock,
 } from "../../lib/cycle";
 import {
@@ -109,7 +110,7 @@ export function PomoView({
   const { sessions, addSession, removeSession, clearAll } = usePomoSessions();
   const { todos, loading: todosLoading } = useTodos({ includeCompleted: false });
   const modules = useModules();
-  const myDayTasks = selectMyDay(todos, getTodayLocal());
+  const myDayTasks = selectMyDay(todos, today);
   const { push } = useToast();
 
   const showToast = useCallback(
@@ -433,6 +434,11 @@ function BeginView({
   const workCount = cycleBlocks.filter((b) => b.type === "work").length;
   const breakCount = cycleBlocks.filter((b) => b.type !== "work").length;
   const canStart = workCount > 0;
+  // Undo only has something to remove once a real block exists; the lone blank
+  // work placeholder is the starting state, not an action.
+  const canUndo =
+    cycleBlocks.length > 1 ||
+    (cycleBlocks.length === 1 && !isBlankWorkBlock(cycleBlocks[0]));
   const activeTask = activeTaskId ? myDayById.get(activeTaskId) : undefined;
 
   return (
@@ -474,7 +480,7 @@ function BeginView({
               <div className="flex items-center gap-2">
                 <button
                   onClick={undo}
-                  disabled={cycleBlocks.length === 0}
+                  disabled={!canUndo}
                   className="text-[10px] font-bold text-stone-400 hover:text-stone-600 uppercase disabled:opacity-30"
                 >
                   Undo last

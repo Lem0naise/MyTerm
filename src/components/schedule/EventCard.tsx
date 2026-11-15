@@ -2,7 +2,7 @@ import type { TimetableEvent } from "../../lib/types";
 import { eventFlags } from "../../data/useEventActions";
 import { STATUS_META } from "../../lib/timetableStatus";
 import { moduleColor } from "../../lib/moduleColors";
-import { BookmarkIcon, CheckIcon, EditIcon, RotateIcon } from "../icons";
+import { BookmarkIcon, CheckIcon, EditIcon, RotateIcon, TrashIcon } from "../icons";
 
 export interface EventCardProps {
   event: TimetableEvent;
@@ -13,6 +13,8 @@ export interface EventCardProps {
   onToggleDone: () => void;
   onAddTodo: () => void;
   onEditTodo: () => void;
+  /** Unlinks (and deletes) the catch-up task; omitted where it is unavailable. */
+  onRemoveTodo?: () => void;
   onSkip: () => void;
   onRestore: () => void;
 }
@@ -26,6 +28,7 @@ export function EventCard({
   onToggleDone,
   onAddTodo,
   onEditTodo,
+  onRemoveTodo,
   onSkip,
   onRestore,
 }: EventCardProps) {
@@ -118,15 +121,28 @@ export function EventCard({
         {!isDone && (
           <div className="flex flex-shrink-0 flex-col items-end gap-1">
             {isTodo && linked ? (
-              <button
-                type="button"
-                onClick={onEditTodo}
-                title="Edit linked task"
-                className="flex items-center gap-1 rounded-lg bg-amber-100 px-2 py-1.5 text-[10px] font-bold text-amber-700 ring-1 ring-amber-200 transition-colors hover:bg-amber-200"
-              >
-                <EditIcon className="h-3 w-3" />
-                Task
-              </button>
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={onEditTodo}
+                  title="Edit linked task"
+                  className="flex items-center gap-1 rounded-lg bg-amber-100 px-2 py-1.5 text-[10px] font-bold text-amber-700 ring-1 ring-amber-200 transition-colors hover:bg-amber-200"
+                >
+                  <EditIcon className="h-3 w-3" />
+                  Task
+                </button>
+                {onRemoveTodo && (
+                  <button
+                    type="button"
+                    onClick={onRemoveTodo}
+                    title="Remove the catch-up task"
+                    aria-label="Remove the catch-up task"
+                    className="rounded-lg bg-cream-100 px-1.5 py-1.5 text-stone-400 transition-colors hover:bg-rose-50 hover:text-rose-500"
+                  >
+                    <TrashIcon className="h-3 w-3" />
+                  </button>
+                )}
+              </div>
             ) : (
               <button
                 type="button"

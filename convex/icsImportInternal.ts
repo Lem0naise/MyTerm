@@ -1,9 +1,51 @@
 // Internal mutation that lives in a plain Convex file (NOT "use node")
 // so it can be called from the Node.js action in icsImport.ts.
 import { internalMutation } from "./_generated/server";
+import type { MutationCtx } from "./_generated/server";
 import { v } from "convex/values";
-import type { Id } from "./_generated/dataModel";
+import type { Id, Doc } from "./_generated/dataModel";
 import { removeEventsWithDependents } from "./lib/cleanup";
+import {
+  hasValidIcsSchedule,
+  pairIcsEvents,
+  type IncomingIcsEvent,
+} from "./lib/ics";
+import { matchesPattern } from "./lib/patterns";
+
+/**
+ * A moved one-off lecture keeps its occurrence row (and any catch-up task link)
+ * by moving that row to the new date. Recurring schedule edits are left alone:
+ * there is no unambiguous single row to move.
+ */
+async function migrateMovedOccurrence(
+  ctx: MutationCtx,
+  userId: Id<"users">,
+  event: Doc<"timetableEvents">,
+  next: IncomingIcsEvent,
+): Promise<void> {
+  if (
+    event.isRecurring ||
+    next.isRecurring ||
+    !event.specificDate ||
+    !next.specificDate ||
+    event.specificDate === next.specificDate
+  ) {
+    return;
+  }
+  const occurrences = await ctx.db
+    .query("occurrences")
+    .withIndex("by_event", (q) => q.eq("eventId", event._id))
+    .collect();
+  const own = occurrences.filter((occurrence) => occurrence.userId === userId);
+  const atOldDate = own.filter(
+    (occurrence) => occurrence.date === event.specificDate,
+  );
+  const atNewDate = own.some(
+    (occurrence) => occurrence.date === next.specificDate,
+  );
+  if (atOldDate.length !== 1 || atNewDate) return;
+  await ctx.db.patch(atOldDate[0]._id, { date: next.specificDate });
+}
 
 export const storeIcsData = internalMutation({
   args: {
@@ -58,59 +100,41 @@ export const storeIcsData = internalMutation({
     function matchModule(title: string): Id<"modules"> | undefined {
       for (const mod of modules) {
         for (const pattern of mod.patterns) {
-          try {
-            if (new RegExp(pattern, "i").test(title)) {
-              return mod._id;
-            }
-          } catch {
-            // Skip invalid regex
-          }
+          if (matchesPattern(pattern, title)) return mod._id;
         }
       }
       return undefined;
     }
 
     // Upsert by UID so re-importing a feed preserves event ids, and therefore
-    // occurrence history and linked catch-up tasks.
-    const existingEvents = await ctx.db
-      .query("timetableEvents")
-      .withIndex("by_feed", (q) => q.eq("icalFeedId", feedId))
-      .collect();
-    const byUid = new Map<string, (typeof existingEvents)[number]>();
-    const bySignature = new Map<string, (typeof existingEvents)[number]>();
-    const signature = (
-      event: Pick<
-        (typeof events)[number],
-        | "title"
-        | "startTime"
-        | "endTime"
-        | "isRecurring"
-        | "dayOfWeek"
-        | "specificDate"
-        | "recurrenceStart"
-      >,
-    ) =>
-      [
-        event.title,
-        event.startTime,
-        event.endTime ?? "",
-        event.isRecurring,
-        event.dayOfWeek ?? "",
-        event.specificDate ?? "",
-        event.recurrenceStart ?? "",
-      ].join("|");
-    for (const existing of existingEvents) {
-      if (existing.icalUid) byUid.set(existing.icalUid, existing);
-      bySignature.set(signature(existing), existing);
+    // occurrence history and linked catch-up tasks. `pairIcsEvents` consumes
+    // rows so several events sharing one UID (recurrence overrides) or one
+    // fallback UID each pair with a different row instead of overwriting it.
+    const existingEvents = (
+      await ctx.db
+        .query("timetableEvents")
+        .withIndex("by_feed", (q) => q.eq("icalFeedId", feedId))
+        .collect()
+    ).filter((event) => event.userId === userId);
+
+    // Invalid schedules are skipped rather than stored; a row they match is
+    // kept (not treated as vanished) so a malformed refresh can't delete it.
+    const validEvents: IncomingIcsEvent[] = [];
+    const skippedUids = new Set<string>();
+    for (const event of events) {
+      if (hasValidIcsSchedule(event)) validEvents.push(event);
+      else skippedUids.add(event.uid);
     }
+    const pairs = pairIcsEvents(existingEvents, validEvents);
 
     const seenIds = new Set<string>();
+    for (const row of existingEvents) {
+      if (row.icalUid && skippedUids.has(row.icalUid)) seenIds.add(row._id);
+    }
 
-    for (const event of events) {
-      // Fall back to a stable signature so calendars without UIDs (and older
-      // imports with random fallback UIDs) still keep their event identity.
-      const existing =
-        byUid.get(event.uid) ?? bySignature.get(signature(event));
+    for (let index = 0; index < validEvents.length; index++) {
+      const event = validEvents[index];
+      const existing = pairs[index];
       if (existing) seenIds.add(existing._id);
       // Preserve a user-assigned module; otherwise pattern-match the new title.
       const moduleId = existing?.moduleId ?? matchModule(event.title);
@@ -132,6 +156,7 @@ export const storeIcsData = internalMutation({
 
       if (existing) {
         await ctx.db.patch(existing._id, fields);
+        await migrateMovedOccurrence(ctx, userId, existing, event);
       } else {
         await ctx.db.insert("timetableEvents", {
           userId,

@@ -4,6 +4,7 @@ import { action } from "./_generated/server";
 import { v } from "convex/values";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import { internal } from "./_generated/api";
+import { disambiguateUids } from "./lib/ics";
 
 type IcsProperty = {
   name: string;
@@ -246,6 +247,7 @@ function parseIcs(text: string, targetTz: string): ParsedEvent[] {
     current.push({ name, params, value });
   }
 
+  disambiguateUids(events);
   return events;
 }
 
@@ -358,6 +360,127 @@ function decodeIcsText(text: string): string {
     .replace(/\\\\/g, "\\");
 }
 
+// ---------------------------------------------------------------------------
+// Fetching
+//
+// The URL is user-supplied and fetched server-side, so keep it to public
+// http(s) hosts, follow redirects manually (validating each hop) and cap the
+// body size and duration.
+// ---------------------------------------------------------------------------
+
+const MAX_ICS_BYTES = 5 * 1024 * 1024;
+const FETCH_TIMEOUT_MS = 20_000;
+const MAX_REDIRECTS = 4;
+const BLOCKED_HOST_SUFFIXES = [".localhost", ".local", ".internal", ".home.arpa"];
+
+function isPrivateIpv4(host: string): boolean {
+  const match = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (!match) return false;
+  const first = Number(match[1]);
+  const second = Number(match[2]);
+  return (
+    first === 0 ||
+    first === 10 ||
+    first === 127 ||
+    (first === 169 && second === 254) ||
+    (first === 172 && second >= 16 && second <= 31) ||
+    (first === 192 && second === 168) ||
+    (first === 100 && second >= 64 && second <= 127) ||
+    first >= 224
+  );
+}
+
+function isPrivateIpv6(host: string): boolean {
+  const value = host.replace(/^\[|\]$/g, "").toLowerCase();
+  if (!value.includes(":")) return false;
+  return (
+    value === "::" ||
+    value === "::1" ||
+    value.startsWith("fc") ||
+    value.startsWith("fd") ||
+    value.startsWith("fe80") ||
+    value.startsWith("::ffff:")
+  );
+}
+
+function assertFetchableUrl(raw: string, base?: URL): URL {
+  let url: URL;
+  try {
+    url = base ? new URL(raw, base) : new URL(raw);
+  } catch {
+    throw new Error("Invalid calendar URL");
+  }
+  if (url.protocol !== "http:" && url.protocol !== "https:") {
+    throw new Error("Calendar URLs must start with http:// or https://");
+  }
+  const host = url.hostname.toLowerCase();
+  // Best effort: a hostname can still resolve into private address space.
+  if (
+    host === "localhost" ||
+    BLOCKED_HOST_SUFFIXES.some((suffix) => host.endsWith(suffix)) ||
+    isPrivateIpv4(host) ||
+    isPrivateIpv6(host)
+  ) {
+    throw new Error("That calendar host is not allowed");
+  }
+  return url;
+}
+
+async function fetchCalendar(
+  start: URL,
+  signal: AbortSignal,
+): Promise<Response> {
+  let current = start;
+  for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
+    const response = await fetch(current.toString(), {
+      headers: { Accept: "text/calendar, text/plain, */*" },
+      signal,
+      redirect: "manual",
+    });
+    if (response.status < 300 || response.status >= 400) return response;
+    const location = response.headers.get("location");
+    if (!location) throw new Error("Calendar redirect had no location");
+    current = assertFetchableUrl(location, current);
+  }
+  throw new Error("Too many calendar redirects");
+}
+
+async function readBodyWithLimit(
+  response: Response,
+  maxBytes: number,
+): Promise<string> {
+  const declared = Number(response.headers.get("content-length") ?? "");
+  if (Number.isFinite(declared) && declared > maxBytes) {
+    throw new Error("The calendar file is too large");
+  }
+  if (!response.body) {
+    const text = await response.text();
+    if (text.length > maxBytes) throw new Error("The calendar file is too large");
+    return text;
+  }
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (!value) continue;
+    total += value.byteLength;
+    if (total > maxBytes) {
+      await reader.cancel().catch(() => {});
+      throw new Error("The calendar file is too large");
+    }
+    chunks.push(value);
+  }
+  const merged = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    merged.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return new TextDecoder().decode(merged);
+}
+
 export const importIcsUrl = action({
   args: {
     url: v.string(),
@@ -371,17 +494,25 @@ export const importIcsUrl = action({
     if (!userId) throw new Error("Not authenticated");
 
     const targetTz = timezone && timezone.trim() ? timezone : "UTC";
+    const target = assertFetchableUrl(url);
 
     // Fetch the ICS file server-side (avoids CORS)
     let text: string;
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
     try {
-      const res = await fetch(url, {
-        headers: { Accept: "text/calendar, text/plain, */*" },
-      });
+      const res = await fetchCalendar(target, controller.signal);
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      text = await res.text();
+      text = await readBodyWithLimit(res, MAX_ICS_BYTES);
     } catch (e) {
-      throw new Error(`Failed to fetch calendar: ${e}`);
+      const message = e instanceof Error ? e.message : String(e);
+      throw new Error(`Failed to fetch calendar: ${message}`);
+    } finally {
+      clearTimeout(timeout);
+    }
+
+    if (!/BEGIN:VCALENDAR/i.test(text)) {
+      throw new Error("That URL did not return an iCalendar file");
     }
 
     const parsed = parseIcs(text, targetTz);

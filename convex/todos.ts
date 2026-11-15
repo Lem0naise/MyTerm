@@ -6,6 +6,7 @@ import { getAuthUserId } from "@convex-dev/auth/server";
 import { matchModuleByTitle } from "./moduleMatcher";
 import { clearOccurrenceForDeletedTodo } from "./lib/cleanup";
 import { isYmd } from "./lib/dates";
+import { matchesPattern } from "./lib/patterns";
 
 const CATEGORY_VALIDATOR = v.optional(v.union(
   v.literal("lecture_catchup"),
@@ -52,6 +53,12 @@ function optionalText(value: string | null): string | undefined {
   return trimmed || undefined;
 }
 
+/** Import-time date: an invalid value is dropped rather than failing the batch. */
+function importDate(value: string | undefined): string | undefined {
+  if (!value) return undefined;
+  return isYmd(value) ? value : undefined;
+}
+
 function clampProgress(value: number): number {
   if (!Number.isFinite(value)) return 0;
   return Math.min(100, Math.max(0, Math.round(value)));
@@ -73,6 +80,17 @@ async function assertModuleOwned(
 ): Promise<void> {
   const module = await ctx.db.get(moduleId);
   if (!module || module.userId !== userId) throw new Error("Module not found");
+}
+
+async function assertOccurrenceOwned(
+  ctx: MutationCtx,
+  userId: Id<"users">,
+  occurrenceId: Id<"occurrences">,
+): Promise<void> {
+  const occurrence = await ctx.db.get(occurrenceId);
+  if (!occurrence || occurrence.userId !== userId) {
+    throw new Error("Occurrence not found");
+  }
 }
 
 /**
@@ -187,6 +205,9 @@ export const create = mutation({
     const title = args.title.trim();
     if (!title) throw new Error("Title is required");
     if (args.linkedEventId) await assertEventOwned(ctx, userId, args.linkedEventId);
+    if (args.sourceOccurrenceId) {
+      await assertOccurrenceOwned(ctx, userId, args.sourceOccurrenceId);
+    }
     if (args.moduleId) await assertModuleOwned(ctx, userId, args.moduleId);
 
     const dueDate = args.dueDate ? optionalDate(args.dueDate, "due date") : undefined;
@@ -507,6 +528,7 @@ export const importMany = mutation({
         estimateMinutes: v.optional(v.number()),
         focusDate: v.optional(v.string()),
         focusOrder: v.optional(v.number()),
+        manualOrder: v.optional(v.number()),
         snoozedUntil: v.optional(v.string()),
         completed: v.optional(v.boolean()),
         completedAt: v.optional(v.number()),
@@ -519,23 +541,56 @@ export const importMany = mutation({
     if (!userId) throw new Error("Not authenticated");
     if (items.length > 500) throw new Error("Too many tasks to import");
 
+    // Idempotent: a guest import that fails halfway can be retried (or repeated
+    // by another tab) without duplicating tasks. Guest tasks always carry a
+    // stable createdAt, which pairs with the title as the natural identity.
+    const existing = await ctx.db
+      .query("todos")
+      .withIndex("by_user", (q) => q.eq("userId", userId))
+      .collect();
+    const keyOf = (title: string, createdAt: number) =>
+      `${title}\u0000${createdAt}`;
+    const byKey = new Map<string, Id<"todos">>();
+    for (const todo of existing) {
+      byKey.set(keyOf(todo.title, todo.createdAt), todo._id);
+    }
+
+    const modules = await ctx.db
+      .query("modules")
+      .withIndex("by_user", (q) => q.eq("userId", userId))
+      .collect();
+    const matchModule = (title: string): Id<"modules"> | undefined =>
+      modules.find((mod) =>
+        mod.patterns.some((pattern) => matchesPattern(pattern, title)),
+      )?._id;
+
+    const ids: (Id<"todos"> | null)[] = [];
     let imported = 0;
     for (const item of items) {
       const title = item.title.trim();
-      if (!title) continue;
+      if (!title) {
+        ids.push(null);
+        continue;
+      }
+      const createdAt = item.createdAt ?? Date.now();
+      const key = keyOf(title, createdAt);
+      const duplicate = byKey.get(key);
+      if (duplicate) {
+        ids.push(duplicate);
+        continue;
+      }
       const completed = item.completed ?? false;
-      const moduleId = await matchModuleByTitle(ctx, userId, title);
-      await ctx.db.insert("todos", {
+      const id = await ctx.db.insert("todos", {
         userId,
         title,
         description: item.description?.trim() || undefined,
-        dueDate: item.dueDate ? optionalDate(item.dueDate, "due date") : undefined,
+        dueDate: importDate(item.dueDate),
         highPriority: item.highPriority ?? false,
         completed,
         completedAt: completed
           ? (item.completedAt ?? Date.now())
           : undefined,
-        createdAt: item.createdAt ?? Date.now(),
+        createdAt,
         category: item.category ?? "other",
         subTasks: item.subTasks,
         manualProgress:
@@ -543,17 +598,16 @@ export const importMany = mutation({
             ? undefined
             : clampProgress(item.manualProgress),
         estimateMinutes: normalizeEstimate(item.estimateMinutes),
-        focusDate: item.focusDate
-          ? optionalDate(item.focusDate, "focus date")
-          : undefined,
+        focusDate: importDate(item.focusDate),
         focusOrder: item.focusOrder,
-        snoozedUntil: item.snoozedUntil
-          ? optionalDate(item.snoozedUntil, "snooze date")
-          : undefined,
-        moduleId,
+        manualOrder: item.manualOrder,
+        snoozedUntil: importDate(item.snoozedUntil),
+        moduleId: matchModule(title),
       });
+      byKey.set(key, id);
+      ids.push(id);
       imported++;
     }
-    return imported;
+    return { imported, ids };
   },
 });

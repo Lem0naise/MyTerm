@@ -17,6 +17,12 @@ function normalizeTime(time: string): string {
   return trimmed.slice(0, 5);
 }
 
+/** Import-time time: an invalid value drops that session instead of the batch. */
+function tryNormalizeTime(time: string): string | undefined {
+  const trimmed = time.trim();
+  return TIME_RE.test(trimmed) ? trimmed.slice(0, 5) : undefined;
+}
+
 export const list = query({
   args: {},
   handler: async (ctx) => {
@@ -109,6 +115,7 @@ export const importMany = mutation({
         time: v.string(),
         minutes: v.number(),
         topic: v.string(),
+        taskId: v.optional(v.id("todos")),
         taskName: v.optional(v.string()),
       }),
     ),
@@ -118,20 +125,72 @@ export const importMany = mutation({
     if (!userId) throw new Error("Not authenticated");
     if (items.length > 1000) throw new Error("Too many sessions to import");
 
+    // Idempotent: identify a session by its content so a retried import (or a
+    // second tab) links existing rows instead of duplicating them.
+    const existing = await ctx.db
+      .query("pomoSessions")
+      .withIndex("by_user", (q) => q.eq("userId", userId))
+      .collect();
+    const keyOf = (
+      date: string,
+      time: string,
+      minutes: number,
+      topic: string,
+      taskName?: string,
+    ) => [date, time, minutes, topic, taskName ?? ""].join("\u0000");
+    const byKey = new Map<
+      string,
+      { id: Id<"pomoSessions">; taskId?: Id<"todos"> }
+    >();
+    for (const session of existing) {
+      byKey.set(
+        keyOf(session.date, session.time, session.minutes, session.topic, session.taskName),
+        { id: session._id, taskId: session.taskId },
+      );
+    }
+
     let imported = 0;
     for (const item of items) {
       if (!isYmd(item.date)) continue;
-      await ctx.db.insert("pomoSessions", {
+      const time = tryNormalizeTime(item.time);
+      if (!time) continue;
+      const minutes = normalizeMinutes(item.minutes);
+      const topic = item.topic.trim() || "Work";
+      let taskId = item.taskId;
+      let taskName = item.taskName?.trim() || undefined;
+      if (taskId) {
+        const todo = await ctx.db.get(taskId);
+        if (!todo || todo.userId !== userId) {
+          taskId = undefined;
+        } else if (!taskName) {
+          taskName = todo.title;
+        }
+      }
+
+      const key = keyOf(item.date, time, minutes, topic, taskName);
+      const duplicate = byKey.get(key);
+      if (duplicate) {
+        // A previous attempt imported the session without its task link.
+        if (taskId && !duplicate.taskId) {
+          await ctx.db.patch(duplicate.id, { taskId, taskName });
+          duplicate.taskId = taskId;
+        }
+        continue;
+      }
+
+      const id = await ctx.db.insert("pomoSessions", {
         userId,
         date: item.date,
-        time: normalizeTime(item.time),
-        minutes: normalizeMinutes(item.minutes),
-        topic: item.topic.trim() || "Work",
-        taskName: item.taskName?.trim() || undefined,
+        time,
+        minutes,
+        topic,
+        taskId,
+        taskName,
         createdAt: Date.now(),
       });
+      byKey.set(key, { id, taskId });
       imported++;
     }
-    return imported;
+    return { imported };
   },
 });

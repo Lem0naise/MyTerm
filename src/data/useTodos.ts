@@ -239,7 +239,9 @@ export function useTodos(options: { includeCompleted?: boolean } = {}) {
   );
 
   const todos: Todo[] | undefined = isGuest
-    ? guest.todos
+    ? includeCompleted
+      ? guest.todos
+      : guest.todos.filter((todo) => !todo.completed)
     : ((cached ?? undefined) as Todo[] | undefined);
 
   return {
