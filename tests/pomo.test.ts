@@ -1,13 +1,22 @@
 import { describe, expect, it } from "vitest";
 import {
-  getStatistics,
+  getCurrentStreak,
+  getDailyTotals,
+  getRangeLabel,
+  getRangeStart,
+  getRangeStats,
+  getSessionsInRange,
   getTodayTotal,
-  getTotalsByDate,
   normalizeSettings,
+  normalizeStatsRange,
   type PomoSession,
 } from "../src/lib/pomo";
 
-function session(overrides: Partial<PomoSession> & { _id: string; date: string }): PomoSession {
+const TODAY = "2026-03-12";
+
+function session(
+  overrides: Partial<PomoSession> & { _id: string; date: string },
+): PomoSession {
   return {
     time: "10:00",
     minutes: 25,
@@ -16,86 +25,172 @@ function session(overrides: Partial<PomoSession> & { _id: string; date: string }
   };
 }
 
-describe("focus statistics", () => {
-  it("defaults and clamps settings", () => {
+const rangeSessions: PomoSession[] = [
+  session({ _id: "m1", date: "2026-03-09", minutes: 60, topic: "Maths" }),
+  session({ _id: "m2", date: "2026-03-09", minutes: 30, topic: "Web" }),
+  session({ _id: "t1", date: "2026-03-10", minutes: 20, topic: "Maths" }),
+  session({ _id: "w1", date: "2026-03-11", minutes: 40, topic: "Web" }),
+  session({ _id: "w2", date: "2026-03-11", minutes: 10, topic: "Maths" }),
+  session({ _id: "th1", date: "2026-03-12", minutes: 30, topic: "Work" }),
+];
+
+describe("focus settings", () => {
+  it("defaults and clamps session lengths", () => {
     expect(normalizeSettings(undefined)).toEqual({
       work: 25,
       shortBreak: 5,
       longBreak: 20,
-      dailyGoal: 120,
     });
     expect(
-      normalizeSettings({
-        work: 0,
-        shortBreak: 999,
-        longBreak: -1,
-        dailyGoal: "180",
-      }),
-    ).toEqual({ work: 1, shortBreak: 60, longBreak: 1, dailyGoal: 180 });
+      normalizeSettings({ work: 0, shortBreak: 999, longBreak: -1 }),
+    ).toEqual({ work: 1, shortBreak: 60, longBreak: 1 });
   });
 
-  it("calculates calendar week and month totals", () => {
+  it("ignores the old global daily goal field", () => {
+    expect(normalizeSettings({ work: 30, dailyGoal: 180 })).toEqual({
+      work: 30,
+      shortBreak: 5,
+      longBreak: 20,
+    });
+  });
+
+  it("normalizes the saved summary range", () => {
+    expect(normalizeStatsRange("30d")).toBe("30d");
+    expect(normalizeStatsRange("bogus")).toBe("7d");
+    expect(normalizeStatsRange(null)).toBe("7d");
+  });
+});
+
+describe("range windows", () => {
+  it("computes rolling range starts", () => {
+    expect(getRangeStart("today", TODAY, [])).toBe("2026-03-12");
+    expect(getRangeStart("7d", TODAY, [])).toBe("2026-03-06");
+    expect(getRangeStart("30d", TODAY, [])).toBe("2026-02-11");
+    expect(getRangeStart("6m", TODAY, [])).toBe("2025-09-12");
+    expect(
+      getRangeStart(
+        "all",
+        TODAY,
+        [
+          session({ _id: "old", date: "2025-01-05" }),
+          session({ _id: "new", date: "2026-03-01" }),
+        ],
+      ),
+    ).toBe("2025-01-05");
+    expect(getRangeStart("all", TODAY, [])).toBeNull();
+  });
+
+  it("filters sessions to the selected range", () => {
     const sessions = [
-      session({ _id: "a", date: "2026-03-09", minutes: 30 }), // Monday this week
-      session({ _id: "b", date: "2026-03-01", minutes: 50 }), // earlier month
-      session({ _id: "c", date: "2026-02-28", minutes: 70 }), // previous month
-      session({ _id: "d", date: "2026-03-12", minutes: 20 }),
+      session({ _id: "outside", date: "2026-03-05" }),
+      session({ _id: "start", date: "2026-03-06" }),
+      session({ _id: "today", date: TODAY }),
+      session({ _id: "future", date: "2026-03-13" }),
+      session({ _id: "break", date: "2026-03-07", topic: "Break" }),
     ];
-    const stats = getStatistics(sessions, "2026-03-12");
-    expect(stats.total).toBe(170);
-    expect(stats.thisWeek).toBe(50); // 09 Mar + 12 Mar
-    expect(stats.thisMonth).toBe(100); // 01 Mar + 09 Mar + 12 Mar
-    expect(stats.bestDay).toEqual({ date: "2026-02-28", minutes: 70 });
-    expect(stats.topTopic).toEqual({ name: "Maths", minutes: 170 });
+    expect(
+      getSessionsInRange(sessions, "7d", TODAY).map((s) => s._id),
+    ).toEqual(["start", "today"]);
+    expect(
+      getSessionsInRange(sessions, "all", TODAY).map((s) => s._id),
+    ).toEqual(["outside", "start", "today"]);
+    expect(getSessionsInRange(sessions, "today", TODAY).map((s) => s._id)).toEqual([
+      "today",
+    ]);
   });
 
-  it("counts a streak ending today or yesterday", () => {
-    const endingToday = getStatistics(
-      [
-        session({ _id: "a", date: "2026-03-12" }),
-        session({ _id: "b", date: "2026-03-11" }),
-        session({ _id: "c", date: "2026-03-10" }),
-      ],
-      "2026-03-12",
+  it("labels the selected range", () => {
+    expect(getRangeLabel("today", TODAY, TODAY)).toBe("Today");
+    expect(getRangeLabel("all", null, TODAY)).toBe("All time");
+    expect(getRangeLabel("7d", "2026-03-06", TODAY)).toBe("6–12 Mar 2026");
+    expect(getRangeLabel("6m", "2025-09-12", TODAY)).toBe(
+      "12 Sept 2025 – 12 Mar 2026",
     );
-    expect(endingToday.currentStreak).toBe(3);
+  });
+});
 
-    const endingYesterday = getStatistics(
-      [
-        session({ _id: "a", date: "2026-03-11" }),
-        session({ _id: "b", date: "2026-03-10" }),
-      ],
-      "2026-03-12",
-    );
-    expect(endingYesterday.currentStreak).toBe(2);
-
-    const stale = getStatistics(
-      [session({ _id: "a", date: "2026-03-09" })],
-      "2026-03-12",
-    );
-    expect(stale.currentStreak).toBe(0);
+describe("range statistics", () => {
+  it("computes totals, best day, weekday and subject stats", () => {
+    const stats = getRangeStats(rangeSessions);
+    expect(stats.totalMinutes).toBe(190);
+    expect(stats.sessionCount).toBe(6);
+    expect(stats.activeDays).toBe(4);
+    expect(stats.averagePerActiveDay).toBe(48); // 190/4
+    expect(stats.averageSessionMinutes).toBe(32); // 190/6
+    expect(stats.bestDay).toEqual({ date: "2026-03-09", minutes: 90 });
+    expect(stats.bestWeekday).toEqual({
+      weekday: 1,
+      label: "Monday",
+      minutes: 90,
+    });
+    expect(stats.topTopic).toEqual({ name: "Maths", minutes: 90, share: 47 });
+    expect(stats.topics.map((topic) => topic.name)).toEqual([
+      "Maths",
+      "Web",
+      "Work",
+    ]);
+    expect(stats.topics.reduce((sum, topic) => sum + topic.share, 0)).toBe(100);
+    expect(stats.longestStreak).toBe(4);
   });
 
-  it("counts today's work only and ignores break sentinel sessions", () => {
+  it("returns empty statistics without sessions", () => {
+    expect(getRangeStats([])).toEqual({
+      totalMinutes: 0,
+      sessionCount: 0,
+      activeDays: 0,
+      averagePerActiveDay: 0,
+      averageSessionMinutes: 0,
+      bestDay: null,
+      bestWeekday: null,
+      topTopic: null,
+      topics: [],
+      longestStreak: 0,
+    });
+  });
+
+  it("builds active-day rows and scales to the best day in range", () => {
+    const { days, maxDayMinutes } = getDailyTotals(rangeSessions);
+    expect(maxDayMinutes).toBe(90);
+    expect(days.map((day) => day.date)).toEqual([
+      "2026-03-12",
+      "2026-03-11",
+      "2026-03-10",
+      "2026-03-09",
+    ]);
+    expect(days[0].totalMinutes).toBe(30);
+    expect(days[3].totalMinutes).toBe(90);
+    expect(days[3].topics).toEqual([
+      { name: "Maths", minutes: 60 },
+      { name: "Web", minutes: 30 },
+    ]);
+    expect(getDailyTotals([])).toEqual({ days: [], maxDayMinutes: 0 });
+  });
+
+  it("keeps the scale scoped to the filtered list", () => {
+    const onlyTuesday = rangeSessions.filter((s) => s.date === "2026-03-10");
+    const { maxDayMinutes } = getDailyTotals(onlyTuesday);
+    expect(maxDayMinutes).toBe(20);
+  });
+
+  it("counts current and range streaks", () => {
+    expect(getCurrentStreak(rangeSessions, TODAY)).toBe(4);
+    expect(
+      getCurrentStreak(
+        [session({ _id: "a", date: "2026-03-11" }), session({ _id: "b", date: "2026-03-10" })],
+        TODAY,
+      ),
+    ).toBe(2);
+    expect(
+      getCurrentStreak([session({ _id: "a", date: "2026-03-09" })], TODAY),
+    ).toBe(0);
+  });
+
+  it("counts today's work only and ignores break sessions", () => {
     const sessions = [
-      session({ _id: "a", date: "2026-03-12", minutes: 30 }),
-      session({ _id: "b", date: "2026-03-12", minutes: 15, topic: "Break" }),
+      session({ _id: "a", date: TODAY, minutes: 30 }),
+      session({ _id: "b", date: TODAY, minutes: 15, topic: "Break" }),
       session({ _id: "c", date: "2026-03-11", minutes: 60 }),
     ];
-    expect(getTodayTotal(sessions, "2026-03-12")).toBe(30);
-  });
-
-  it("fills date ranges with local calendar dates", () => {
-    const totals = getTotalsByDate([
-      session({ _id: "a", date: "2026-02-28", minutes: 10 }),
-      session({ _id: "b", date: "2026-03-02", minutes: 20, topic: "Web" }),
-    ]);
-    expect(totals.map((day) => day.date)).toEqual([
-      "2026-02-28",
-      "2026-03-01",
-      "2026-03-02",
-    ]);
-    expect(totals[1].topics).toEqual({});
-    expect(totals[2].topics).toEqual({ Web: 20 });
+    expect(getTodayTotal(sessions, TODAY)).toBe(30);
   });
 });

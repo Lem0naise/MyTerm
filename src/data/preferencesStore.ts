@@ -1,5 +1,9 @@
 import type { PomoSettings } from "../lib/pomo";
-import { normalizePreferences, type Preferences } from "../lib/preferences";
+import {
+  normalizePreferences,
+  withDailyGoal,
+  type Preferences,
+} from "../lib/preferences";
 import { getLocalStorage, PersistentStore, useStoreValue } from "./guestStore";
 
 const PREFS_KEY = "unitrack:prefs";
@@ -69,6 +73,14 @@ export function updatePreferences(patch: Partial<Preferences>): Preferences {
 
 export function updatePomoSettings(patch: Partial<PomoSettings>): Preferences {
   return updatePreferences({ pomo: { ...getPreferences().pomo, ...patch } });
+}
+
+/** Set (or clear with 0) the focus goal for one local date. */
+export function setDailyGoal(date: string, minutes: number): Preferences {
+  const next = withDailyGoal(getPreferences(), date, minutes);
+  preferencesStore.set(next);
+  writeLegacy(next);
+  return next;
 }
 
 export function isSplashSoundEnabled(): boolean {

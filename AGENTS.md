@@ -13,8 +13,9 @@ TypeScript**, backed by **Convex** (serverless DB + functions) and
   My Day, snooze, bulk triage and drag reordering.
 - **Timetable** — import university iCal feeds, per-day occurrence tracking,
   and catch-up tasks for missed lectures.
-- **Focus** — Pomodoro timer + stopwatch, session history/statistics, with
-  persisted/restored state and cross-tab synchronisation.
+- **Focus** — Pomodoro timer + stopwatch, per-day goal, session history, and
+  range-scoped statistics, with persisted/restored state and cross-tab
+  synchronisation.
 
 Hosted as static content on **GitHub Pages** at `todo.indigo.spot` (`CNAME`).
 Guest mode stores tasks and focus sessions in `localStorage` with no auth; guest
@@ -93,7 +94,7 @@ src/
     usePomoSessions.ts        Session data + per-task spent aggregation
     useTimetableEvents.ts     Cached timetable query for one date
     useEventActions.ts        Shared lecture status/task actions + event flags
-    useModules.ts, useGuestImport.ts
+    useModules.ts, useGuestImport.ts, useDailyGoal.ts
     preferencesStore.ts / lib/preferences.ts  Device prefs
     toast.tsx / toastContext.tsx
   components/
@@ -108,7 +109,7 @@ src/
     settings/                 Timetable/Modules/Focus/Data sections + guest import
     Auth.tsx, Nav.tsx, SettingsView.tsx, AccountPanel.tsx, Brand.tsx,
     ErrorBoundary.tsx, GlobalHotkeys.tsx, icons.tsx
-  hooks/                      useGuestMode, useLocalCache, useGroupCollapse, useHashTab
+  hooks/                      useGuestMode, useLocalCache, useGroupCollapse, useHashTab, useTodayLocal
   lib/                        types.ts, tasks.ts, pomo.ts, preferences.ts,
                               timetableStatus.ts, moduleColors.ts, date.ts,
                               duration.ts, brand.ts, linkify.tsx, cx.ts
@@ -217,7 +218,9 @@ anchors, cross-tab sync). Do not add narration-only comments.
 - Guest data import (`useGuestImport`) is one-time per account, atomic on the
   server (`todos.importMany`, `pomo.importMany`), and keeps the local copy.
 - Device preferences (`src/data/preferencesStore.ts`) drive focus lengths,
-  daily goal, splash sound and catch-up settings; they sync across tabs.
+  splash sound, catch-up settings and **per-date focus goals**; they sync across
+  tabs. Goals live in `preferences.dailyGoals` keyed by local YMD, default to 0,
+  are set from the Focus page and are device-local (not cloud-synced).
 
 ### Focus (Pomodoro) cross-tab model
 - `timerState.ts` holds the single in-memory `PomoTimer` instance and persists
@@ -231,6 +234,11 @@ anchors, cross-tab sync). Do not add narration-only comments.
   owns the global tick. Views must not add their own timer intervals.
 - Session saving goes through `usePomoSessions().addSession` (which also toasts)
   and `components/pomo/sessionSave.ts`.
+- The Focus Summary is range-scoped (`today`, `7d`, `30d`, `6m`, `all`). Its
+  stats/daily rows live in `src/lib/pomo.ts` (`getSessionsInRange`,
+  `getRangeStats`, `getDailyTotals`); the chart scale is the best day **inside
+  the selected range**, never all-time. `useTodayLocal()` keeps day/range state
+  correct across midnight.
 
 ## 7. Verification checklist
 

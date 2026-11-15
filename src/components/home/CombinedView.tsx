@@ -4,8 +4,8 @@ import { TasksPanel } from "./TasksPanel";
 import { useGuest } from "../../hooks/useGuestMode";
 import { useTodos } from "../../data/useTodos";
 import { usePomoSessions } from "../../data/usePomoSessions";
-import { usePreferences } from "../../data/preferencesStore";
-import { getTodayLocal } from "../../lib/date";
+import { useDailyGoal } from "../../data/useDailyGoal";
+import { formatLocalYmd } from "../../lib/date";
 import { getTodayTotal } from "../../lib/pomo";
 import { todoCounts } from "../../lib/tasks";
 import type { StartableTask } from "../pomo/startForTask";
@@ -23,8 +23,8 @@ export function CombinedView({
   onStartPomo: (task: StartableTask) => void;
 }) {
   const { isGuest } = useGuest();
-  const todayStr = getTodayLocal();
   const [now, setNow] = useState(() => new Date());
+  const todayStr = formatLocalYmd(now);
 
   useEffect(() => {
     const timer = setInterval(() => setNow(new Date()), 60_000);
@@ -33,7 +33,7 @@ export function CombinedView({
 
   const { todos } = useTodos({ includeCompleted: false });
   const { sessions } = usePomoSessions();
-  const prefs = usePreferences();
+  const { goal } = useDailyGoal(todayStr);
   const counts = todoCounts(todos, todayStr);
   const focusedMinutes = getTodayTotal(sessions, todayStr);
 
@@ -79,7 +79,7 @@ export function CombinedView({
             className="rounded-lg bg-white px-2 py-1 text-stone-500 shadow-sm ring-1 ring-cream-200 transition-colors hover:text-stone-700"
           >
             {focusedMinutes}m focused
-            {prefs.pomo.dailyGoal > 0 ? ` / ${prefs.pomo.dailyGoal}m` : ""}
+            {goal > 0 ? ` / ${goal}m` : ""}
           </button>
         </div>
       </div>

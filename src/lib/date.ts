@@ -15,9 +15,29 @@ export function getTodayLocal(): string {
   return formatLocalYmd(new Date());
 }
 
+const YMD_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+/** True for a real local calendar date in YYYY-MM-DD form. */
+export function isYmdLocal(value: unknown): value is string {
+  if (typeof value !== "string" || !YMD_RE.test(value)) return false;
+  const parsed = new Date(value + "T12:00:00");
+  return !Number.isNaN(parsed.getTime()) && formatLocalYmd(parsed) === value;
+}
+
 export function addDaysLocal(dateStr: string, days: number): string {
   const d = new Date(dateStr + "T12:00:00");
   d.setDate(d.getDate() + days);
+  return formatLocalYmd(d);
+}
+
+/** Local calendar month arithmetic; the day clamps to the target month's end. */
+export function addMonthsLocal(dateStr: string, months: number): string {
+  const d = new Date(dateStr + "T12:00:00");
+  const day = d.getDate();
+  d.setDate(1);
+  d.setMonth(d.getMonth() + months);
+  const lastDay = new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate();
+  d.setDate(Math.min(day, lastDay));
   return formatLocalYmd(d);
 }
 

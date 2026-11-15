@@ -9,8 +9,9 @@ Vite, TypeScript, Convex and Convex Auth.
   triage and drag reordering.
 - **Timetable** — import or manually add weekly/timetable events, track each
   day's lectures, and turn missed lectures into catch-up tasks (or skip them).
-- **Focus** — Pomodoro timer and stopwatch with session history, statistics,
-  editable defaults, and persisted cross-tab state.
+- **Focus** — Pomodoro timer and stopwatch with a per-day goal, editable
+  defaults, session history, and range-scoped statistics (today / 7 / 30 days /
+  6 months / all time) including best day, weekday, subject and streaks.
 - **Anywhere** — guest mode works entirely in the browser; signing in syncs to
   the cloud and can import existing guest data.
 

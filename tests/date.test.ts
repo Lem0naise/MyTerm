@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
   addDaysLocal,
+  addMonthsLocal,
   formatLocalYmd,
   getTodayLocal,
+  isYmdLocal,
   startOfWeekLocal,
 } from "../src/lib/date";
 
@@ -26,6 +28,21 @@ describe("local date helpers", () => {
     expect(startOfWeekLocal("2026-03-12")).toBe("2026-03-09"); // Thursday
     expect(startOfWeekLocal("2026-03-09")).toBe("2026-03-09"); // Monday
     expect(startOfWeekLocal("2026-03-15")).toBe("2026-03-09"); // Sunday
+  });
+
+  it("adds calendar months and clamps month-end", () => {
+    expect(addMonthsLocal("2026-03-31", -1)).toBe("2026-02-28");
+    expect(addMonthsLocal("2028-03-31", -1)).toBe("2028-02-29");
+    expect(addMonthsLocal("2026-01-15", -6)).toBe("2025-07-15");
+    expect(addMonthsLocal("2026-03-12", -6)).toBe("2025-09-12");
+    expect(addMonthsLocal("2026-12-31", 2)).toBe("2027-02-28");
+  });
+
+  it("validates real local YMD strings", () => {
+    expect(isYmdLocal("2026-03-12")).toBe(true);
+    expect(isYmdLocal("2026-02-30")).toBe(false);
+    expect(isYmdLocal("2026-3-2")).toBe(false);
+    expect(isYmdLocal(20260312)).toBe(false);
   });
 
   it("returns today as a valid YMD", () => {

@@ -42,20 +42,17 @@ export function FocusSettings() {
   const [work, setWork] = useState(String(prefs.pomo.work));
   const [shortBreak, setShortBreak] = useState(String(prefs.pomo.shortBreak));
   const [longBreak, setLongBreak] = useState(String(prefs.pomo.longBreak));
-  const [dailyGoal, setDailyGoal] = useState(String(prefs.pomo.dailyGoal));
 
   const save = () => {
     const next = normalizeSettings({
       work: Number(work),
       shortBreak: Number(shortBreak),
       longBreak: Number(longBreak),
-      dailyGoal: Number(dailyGoal),
     });
     updatePomoSettings(next);
     setWork(String(next.work));
     setShortBreak(String(next.shortBreak));
     setLongBreak(String(next.longBreak));
-    setDailyGoal(String(next.dailyGoal));
     push("Focus settings saved");
   };
 
@@ -94,16 +91,10 @@ export function FocusSettings() {
               onChange={(event) => setLongBreak(event.target.value)}
             />
           </Field>
-          <Field label="Daily goal (minutes)">
-            <TextInput
-              type="number"
-              min={15}
-              max={720}
-              value={dailyGoal}
-              onChange={(event) => setDailyGoal(event.target.value)}
-            />
-          </Field>
         </div>
+        <p className="mt-2 text-xs text-stone-400">
+          Today's focus goal is set on the Focus page and resets each day.
+        </p>
         <div className="mt-3 flex justify-end">
           <Button variant="primary" onClick={save}>
             Save defaults

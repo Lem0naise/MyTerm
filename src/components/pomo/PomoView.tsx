@@ -27,7 +27,9 @@ import type {
 import { usePomoSessions } from "../../data/usePomoSessions";
 import { useTodos } from "../../data/useTodos";
 import { useModules } from "../../data/useModules";
-import { usePreferences, updatePomoSettings } from "../../data/preferencesStore";
+import { usePreferences } from "../../data/preferencesStore";
+import { useDailyGoal } from "../../data/useDailyGoal";
+import { useTodayLocal } from "../../hooks/useTodayLocal";
 import { useToast } from "../../data/toastContext";
 import { getTodayLocal } from "../../lib/date";
 import { selectMyDay } from "../../lib/tasks";
@@ -89,7 +91,8 @@ export function PomoView({
   });
   const prefs = usePreferences();
   const settings = prefs.pomo;
-  const updateSettings = (next: PomoSettings) => updatePomoSettings(next);
+  const today = useTodayLocal();
+  const { goal, setGoal } = useDailyGoal(today);
 
   const density = usePomoDensity();
   const denseTimer = view === "timer" && density !== "full";
@@ -136,9 +139,11 @@ export function PomoView({
 
       {view === "menu" && (
         <MenuView
-          settings={settings}
-          onUpdateSettings={updateSettings}
+          key={today}
           sessions={sessions}
+          today={today}
+          goal={goal}
+          onSetGoal={setGoal}
           pomoMode={pomoMode}
           onModeChange={setPomoMode}
           hasActiveTimer={!!timer?.isRunning}

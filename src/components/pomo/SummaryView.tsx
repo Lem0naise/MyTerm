@@ -1,14 +1,42 @@
-import { useRef, useState } from "react";
-import { getTodayLocal } from "../../lib/date";
+import { useMemo, useState } from "react";
+import { useTodayLocal } from "../../hooks/useTodayLocal";
 import { formatDuration } from "../../lib/duration";
 import {
-  getStatistics,
-  getTotalsByDate,
+  DEFAULT_STATS_RANGE,
+  STATS_RANGES,
   TOPIC_COLORS,
+  getCurrentStreak,
+  getDailyTotals,
+  getRangeLabel,
+  getRangeStart,
+  getRangeStats,
+  getSessionsInRange,
+  normalizeStatsRange,
   type PomoSession,
+  type StatsRange,
+  type TopicStat,
 } from "../../lib/pomo";
+import { Button } from "../ui/Button";
+import { Badge, Card, EmptyState, SectionTitle } from "../ui/Feedback";
 
-/* ── Summary View ── */
+const RANGE_KEY = "unitrack:pomo:summaryRange";
+
+function loadRange(): StatsRange {
+  try {
+    return normalizeStatsRange(localStorage.getItem(RANGE_KEY));
+  } catch {
+    return DEFAULT_STATS_RANGE;
+  }
+}
+
+function saveRange(range: StatsRange): void {
+  try {
+    localStorage.setItem(RANGE_KEY, range);
+  } catch {
+    // Storage may be unavailable; the selection still works for this mount.
+  }
+}
+
 export function SummaryView({
   sessions,
   onBack,
@@ -20,15 +48,62 @@ export function SummaryView({
   removeSession: (id: string) => void | Promise<unknown>;
   clearAll: () => void | Promise<unknown>;
 }) {
-  const stats = getStatistics(sessions);
-  const totals = getTotalsByDate(sessions);
-  const topicMap = useRef(new Map<string, string>());
+  const today = useTodayLocal();
+  const [range, setRange] = useState<StatsRange>(loadRange);
   const [debugOpen, setDebugOpen] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
 
+  const rangeStart = useMemo(
+    () => getRangeStart(range, today, sessions),
+    [range, today, sessions],
+  );
+  const rangeLabel = getRangeLabel(range, rangeStart, today);
+  const inRange = useMemo(
+    () => getSessionsInRange(sessions, range, today),
+    [sessions, range, today],
+  );
+  const stats = useMemo(() => getRangeStats(inRange), [inRange]);
+  const daily = useMemo(() => getDailyTotals(inRange), [inRange]);
+  const currentStreak = useMemo(
+    () => getCurrentStreak(sessions, today),
+    [sessions, today],
+  );
+
+  const topicColors = useMemo(() => {
+    const colors = new Map<string, string>();
+    stats.topics.forEach((topic, index) => {
+      colors.set(topic.name, TOPIC_COLORS[index % TOPIC_COLORS.length]);
+    });
+    return colors;
+  }, [stats.topics]);
+
+  const subjectRows = useMemo<TopicStat[]>(() => {
+    if (stats.topics.length <= 10) return stats.topics;
+    const top = stats.topics.slice(0, 10);
+    const rest = stats.topics.slice(10);
+    return [
+      ...top,
+      {
+        name: "Other",
+        minutes: rest.reduce((sum, topic) => sum + topic.minutes, 0),
+        share: Math.max(0, 100 - top.reduce((sum, topic) => sum + topic.share, 0)),
+      },
+    ];
+  }, [stats.topics]);
+
+  const includeYear =
+    range === "all" ||
+    (!!rangeStart && rangeStart.slice(0, 4) !== today.slice(0, 4));
+
+  const changeRange = (next: StatsRange) => {
+    setRange(next);
+    saveRange(next);
+  };
+
   // A session is suspicious if it could only come from a corrupted timer
   // (e.g. a 23h "work" session left running while the tab was suspended).
-  const isSuspicious = (s: PomoSession) => s.minutes > 480 || s.minutes <= 0;
+  const isSuspicious = (session: PomoSession) =>
+    session.minutes > 480 || session.minutes <= 0;
   const debugSessions = [...sessions].sort((a, b) => b.minutes - a.minutes);
   const suspicious = debugSessions.filter(isSuspicious);
 
@@ -45,8 +120,8 @@ export function SummaryView({
   const handleDeleteSuspicious = async () => {
     if (suspicious.length === 0) return;
     if (!confirm(`Delete ${suspicious.length} suspicious session(s)?`)) return;
-    for (const s of suspicious) {
-      await removeSession(s._id);
+    for (const session of suspicious) {
+      await removeSession(session._id);
     }
   };
 
@@ -56,115 +131,248 @@ export function SummaryView({
     await clearAll();
   };
 
-  let colorIdx = topicMap.current.size;
-  const allTopics = new Set<string>();
-  totals.forEach((d) => Object.keys(d.topics).forEach((t) => allTopics.add(t)));
-  allTopics.forEach((t) => {
-    if (!topicMap.current.has(t)) {
-      topicMap.current.set(t, TOPIC_COLORS[colorIdx % TOPIC_COLORS.length]);
-      colorIdx++;
-    }
-  });
+  const openAllTime = () => changeRange("all");
 
   return (
     <div className="space-y-5">
-      <h3 className="text-lg font-bold font-hand text-3xl text-stone-600">Summary</h3>
-
-      {/* Stat cards */}
-      <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-        <StatCard label="Total" value={formatDuration(stats.total)} />
-        <StatCard label="This Week" value={formatDuration(stats.thisWeek)} />
-        <StatCard label="This Month" value={formatDuration(stats.thisMonth)} />
-        <StatCard label="Streak" value={`${stats.currentStreak}d`} />
-        <StatCard
-          label="Best Day"
-          value={stats.bestDay ? formatDuration(stats.bestDay.minutes) : "—"}
-        />
-        <StatCard label="Top Topic" value={stats.topTopic?.name ?? "—"} />
+      <div className="flex flex-wrap items-end justify-between gap-2">
+        <div>
+          <h3 className="text-lg font-bold font-hand text-3xl text-stone-600">
+            Summary
+          </h3>
+          <p className="mt-0.5 text-xs text-stone-400">
+            {rangeLabel} · {stats.activeDays} active day
+            {stats.activeDays === 1 ? "" : "s"}
+          </p>
+        </div>
+        {currentStreak > 0 && (
+          <Badge tone="rose">{currentStreak} day current streak</Badge>
+        )}
       </div>
 
-      {/* Day-by-day */}
-      <h4 className="text-sm font-bold text-stone-500 uppercase tracking-wider">Breakdown</h4>
+      <div className="flex flex-wrap gap-1 rounded-xl bg-cream-100 p-1">
+        {STATS_RANGES.map((option) => (
+          <button
+            key={option.value}
+            type="button"
+            aria-pressed={range === option.value}
+            onClick={() => changeRange(option.value)}
+            className={`flex-1 rounded-lg px-2 py-1.5 text-[10px] font-bold transition-colors sm:text-xs ${
+              range === option.value
+                ? "bg-white text-stone-700 shadow-sm"
+                : "text-stone-400 hover:text-stone-600"
+            }`}
+          >
+            {option.label}
+          </button>
+        ))}
+      </div>
 
-      {totals.length === 0 ? (
-        <p className="text-sm text-stone-400 text-center py-8">No sessions yet. Start your first cycle!</p>
-      ) : (
-        <div className="bg-white rounded-xl border border-cream-200 overflow-hidden">
-          {/* Legend */}
-          <div className="flex flex-wrap gap-3 px-4 py-2 bg-cream-50 border-b border-cream-100">
-            {[...allTopics].map((t) => (
-              <div key={t} className="flex items-center gap-1.5 text-xs font-medium text-stone-500">
-                <div
-                  className="w-3 h-3 rounded"
-                  style={{ backgroundColor: topicMap.current.get(t) }}
-                />
-                {t}
-              </div>
-            ))}
+      {/* Range-scoped stats */}
+      <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 xl:grid-cols-4">
+        <StatCard label="Total focus" value={formatDuration(stats.totalMinutes)} />
+        <StatCard
+          label="Active days"
+          value={String(stats.activeDays)}
+          hint={`${formatDuration(stats.averagePerActiveDay)} avg/day`}
+        />
+        <StatCard
+          label="Best day"
+          value={stats.bestDay ? formatDayShort(stats.bestDay.date, today) : "—"}
+          hint={stats.bestDay ? formatDuration(stats.bestDay.minutes) : "No data"}
+        />
+        <StatCard
+          label="Best weekday"
+          value={stats.bestWeekday?.label.slice(0, 3) ?? "—"}
+          hint={
+            stats.bestWeekday
+              ? formatDuration(stats.bestWeekday.minutes)
+              : "No data"
+          }
+        />
+        <StatCard
+          label="Top subject"
+          value={stats.topTopic?.name ?? "—"}
+          hint={
+            stats.topTopic
+              ? `${formatDuration(stats.topTopic.minutes)} · ${stats.topTopic.share}%`
+              : "No data"
+          }
+          valueClassName="text-base"
+        />
+        <StatCard
+          label="Sessions"
+          value={String(stats.sessionCount)}
+          hint={`${formatDuration(stats.averageSessionMinutes)} avg`}
+        />
+        <StatCard
+          label="Best streak"
+          value={`${stats.longestStreak}d`}
+          hint="in range"
+        />
+      </div>
+
+      {stats.topics.length > 0 && (
+        <Card>
+          <SectionTitle
+            right={
+              <span className="text-[10px] font-bold text-stone-400">
+                {stats.topics.length} subject
+                {stats.topics.length === 1 ? "" : "s"}
+              </span>
+            }
+          >
+            Subjects
+          </SectionTitle>
+          <div className="space-y-2">
+            {subjectRows.map((topic) => {
+              const color =
+                topic.name === "Other"
+                  ? "#d6d3d1"
+                  : (topicColors.get(topic.name) ?? "#d6d3d1");
+              return (
+                <div key={topic.name} className="flex items-center gap-2">
+                  <span
+                    className="h-2.5 w-2.5 flex-shrink-0 rounded-full"
+                    style={{ backgroundColor: color }}
+                  />
+                  <span
+                    className="w-28 flex-shrink-0 truncate text-xs font-bold text-stone-600"
+                    title={topic.name}
+                  >
+                    {topic.name}
+                  </span>
+                  <div className="h-2 flex-1 overflow-hidden rounded-full bg-cream-100">
+                    <div
+                      className="h-full rounded-full"
+                      style={{
+                        width: `${Math.min(100, topic.share)}%`,
+                        backgroundColor: color,
+                      }}
+                    />
+                  </div>
+                  <span className="w-10 flex-shrink-0 text-right text-[10px] font-bold text-stone-500">
+                    {topic.share}%
+                  </span>
+                  <span className="w-16 flex-shrink-0 text-right text-[10px] font-bold text-stone-400">
+                    {formatDuration(topic.minutes)}
+                  </span>
+                </div>
+              );
+            })}
           </div>
+        </Card>
+      )}
 
-          <div className="max-h-72 overflow-y-auto">
-            {[...totals].reverse().map((day) => {
-              const dayTotal = Math.round(Object.values(day.topics as Record<string, number>).reduce((a, b) => a + b, 0));
-              const h = Math.floor(dayTotal / 60);
-              const m = dayTotal % 60;
-              const maxMins = Math.max(...totals.map((d) => Math.round(Object.values(d.topics as Record<string, number>).reduce((a, b) => a + b, 0))));
-              const todayStr = getTodayLocal();
-              const isToday = day.date === todayStr;
+      {/* Daily breakdown, scaled to the best day inside this range */}
+      <Card>
+        <SectionTitle
+          right={
+            daily.days.length > 0 ? (
+              <span className="text-[10px] font-bold text-stone-400">
+                best day {formatDuration(daily.maxDayMinutes)}
+              </span>
+            ) : undefined
+          }
+        >
+          Days
+        </SectionTitle>
+
+        {daily.days.length === 0 ? (
+          <EmptyState
+            title="No focus in this range"
+            message={
+              range === "all"
+                ? "Start a focus cycle or log a session and it will show up here."
+                : "Try a longer range to see older sessions."
+            }
+            action={
+              range !== "all" ? (
+                <Button variant="secondary" size="sm" onClick={openAllTime}>
+                  View all time
+                </Button>
+              ) : undefined
+            }
+          />
+        ) : (
+          <div className="max-h-80 overflow-y-auto">
+            {daily.days.map((day) => {
+              const date = new Date(day.date + "T12:00:00");
+              const weekday = date.toLocaleDateString("en-GB", {
+                weekday: "short",
+              });
+              const dayLabel = date.toLocaleDateString(
+                "en-GB",
+                includeYear
+                  ? { day: "numeric", month: "short", year: "numeric" }
+                  : { day: "numeric", month: "short" },
+              );
+              const isToday = day.date === today;
               return (
                 <div
                   key={day.date}
-                  className={`flex items-center gap-3 px-4 py-2 border-b border-cream-50 text-sm ${isToday ? "bg-rose-50/30" : ""}`}
+                  className={`flex items-center gap-2 border-b border-cream-50 py-1.5 text-sm last:border-b-0 ${
+                    isToday ? "rounded bg-rose-50/30" : ""
+                  }`}
                 >
-                  <span className={`w-24 text-xs font-bold flex-shrink-0 ${isToday ? "text-rose-500" : "text-stone-500"}`}>
-                    {new Date(day.date + "T12:00:00").toLocaleDateString("en-GB", { day: "numeric", month: "short" })}
-                    {isToday && " · today"}
+                  <div className="w-20 flex-shrink-0 pl-1 text-[10px] font-bold leading-tight">
+                    <span className={isToday ? "text-rose-500" : "text-stone-500"}>
+                      {weekday}
+                    </span>
+                    <span className="block text-stone-400">{dayLabel}</span>
+                  </div>
+                  <span className="w-16 flex-shrink-0 text-right text-[10px] font-bold text-stone-500">
+                    {formatDuration(day.totalMinutes)}
                   </span>
-                  <span className="w-16 text-xs font-bold text-stone-400 text-right flex-shrink-0">
-                    {h > 0 ? `${h}h${String(m).padStart(2, "0")}m` : `${m}m`}
-                  </span>
-                  <div className="flex-1 flex gap-0.5 items-center">
-                    <div className="flex-1 h-4 bg-cream-100 rounded-full overflow-hidden flex">
-                      {Object.entries(day.topics as Record<string, number>).map(([topic, mins]) => {
-                        const w = maxMins > 0 ? (mins / maxMins) * 100 : 0;
+                  <div className="min-w-0 flex-1 max-w-[28rem]">
+                    <div className="flex h-3.5 overflow-hidden rounded-full bg-cream-100">
+                      {day.topics.map((topic) => {
+                        const color =
+                          topic.name === "Other"
+                            ? "#d6d3d1"
+                            : (topicColors.get(topic.name) ?? "#d6d3d1");
+                        const width =
+                          daily.maxDayMinutes > 0
+                            ? (topic.minutes / daily.maxDayMinutes) * 100
+                            : 0;
                         return (
                           <div
-                            key={topic}
+                            key={topic.name}
                             className="h-full"
-                            style={{ width: `${w}%`, backgroundColor: topicMap.current.get(topic) }}
-                            title={`${topic}: ${mins.toFixed(0)}m`}
+                            style={{
+                              width: `${width}%`,
+                              backgroundColor: color,
+                            }}
+                            title={`${topic.name}: ${formatDuration(topic.minutes)}`}
                           />
                         );
                       })}
                     </div>
-                    <span className="text-[10px] font-bold text-stone-400 w-8 text-right flex-shrink-0">
-                      {dayTotal.toFixed(0)}
-                    </span>
                   </div>
                 </div>
               );
             })}
           </div>
-        </div>
-      )}
+        )}
+      </Card>
 
-      <button onClick={onBack} className="w-full py-2.5 bg-cream-100 hover:bg-cream-200 text-stone-500 font-bold rounded-xl text-sm transition-colors">
+      <Button variant="secondary" className="w-full" onClick={onBack}>
         Back
-      </button>
+      </Button>
 
       {/* Hidden debug menu — delete corrupted sessions */}
       <div className="pt-1">
         <button
-          onClick={() => setDebugOpen((o) => !o)}
-          className="w-full text-center text-[10px] font-bold uppercase tracking-widest text-stone-200 hover:text-stone-400 transition-colors select-none"
+          onClick={() => setDebugOpen((open) => !open)}
+          className="w-full select-none text-center text-[10px] font-bold uppercase tracking-widest text-stone-200 transition-colors hover:text-stone-400"
         >
           debug
         </button>
 
         {debugOpen && (
-          <div className="mt-2 bg-white rounded-xl border border-stone-200 overflow-hidden">
-            <div className="flex items-center justify-between px-3 py-2 bg-stone-50 border-b border-stone-100">
-              <span className="text-xs font-bold text-stone-500 uppercase tracking-wider">
+          <div className="mt-2 overflow-hidden rounded-xl border border-stone-200 bg-white">
+            <div className="flex items-center justify-between border-b border-stone-100 bg-stone-50 px-3 py-2">
+              <span className="text-xs font-bold uppercase tracking-wider text-stone-500">
                 Sessions debug
               </span>
               <span className="text-[10px] font-bold text-stone-400">
@@ -172,49 +380,59 @@ export function SummaryView({
               </span>
             </div>
 
-            <div className="flex gap-2 px-3 py-2 border-b border-cream-100">
+            <div className="flex gap-2 border-b border-cream-100 px-3 py-2">
               <button
                 onClick={handleDeleteSuspicious}
                 disabled={suspicious.length === 0}
-                className="flex-1 py-1.5 text-[10px] font-bold rounded-lg bg-rose-50 text-rose-500 hover:bg-rose-100 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
+                className="flex-1 rounded-lg bg-rose-50 py-1.5 text-[10px] font-bold text-rose-500 transition-colors hover:bg-rose-100 disabled:cursor-not-allowed disabled:opacity-40"
               >
                 Delete suspicious ({suspicious.length})
               </button>
               <button
                 onClick={handleClearAll}
                 disabled={sessions.length === 0}
-                className="flex-1 py-1.5 text-[10px] font-bold rounded-lg bg-stone-100 text-stone-500 hover:bg-stone-200 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
+                className="flex-1 rounded-lg bg-stone-100 py-1.5 text-[10px] font-bold text-stone-500 transition-colors hover:bg-stone-200 disabled:cursor-not-allowed disabled:opacity-40"
               >
                 Clear all
               </button>
             </div>
 
             {debugSessions.length === 0 ? (
-              <p className="text-xs text-stone-400 text-center py-4">No sessions.</p>
+              <p className="py-4 text-center text-xs text-stone-400">No sessions.</p>
             ) : (
               <div className="max-h-64 overflow-y-auto">
-                {debugSessions.map((s) => {
-                  const bad = isSuspicious(s);
+                {debugSessions.map((session) => {
+                  const bad = isSuspicious(session);
                   return (
                     <div
-                      key={s._id}
-                      className={`flex items-center gap-2 px-3 py-2 border-b border-cream-50 text-xs ${bad ? "bg-rose-50/60" : ""}`}
+                      key={session._id}
+                      className={`flex items-center gap-2 border-b border-cream-50 px-3 py-2 text-xs ${
+                        bad ? "bg-rose-50/60" : ""
+                      }`}
                     >
-                      <span className="w-16 flex-shrink-0 text-stone-400 font-bold">{s.date}</span>
-                      <span className="w-12 flex-shrink-0 text-stone-400">{s.time?.slice(0, 5)}</span>
-                      <span className="flex-1 min-w-0 truncate text-stone-600 font-medium">
-                        {s.topic || "Work"}
+                      <span className="w-16 flex-shrink-0 font-bold text-stone-400">
+                        {session.date}
                       </span>
-                      <span className={`w-14 flex-shrink-0 text-right font-bold ${bad ? "text-rose-500" : "text-stone-500"}`}>
-                        {formatDuration(s.minutes)}
+                      <span className="w-12 flex-shrink-0 text-stone-400">
+                        {session.time?.slice(0, 5)}
+                      </span>
+                      <span className="min-w-0 flex-1 truncate font-medium text-stone-600">
+                        {session.topic || "Work"}
+                      </span>
+                      <span
+                        className={`w-14 flex-shrink-0 text-right font-bold ${
+                          bad ? "text-rose-500" : "text-stone-500"
+                        }`}
+                      >
+                        {formatDuration(session.minutes)}
                       </span>
                       <button
-                        onClick={() => handleDelete(s._id)}
-                        disabled={busyId === s._id}
+                        onClick={() => handleDelete(session._id)}
+                        disabled={busyId === session._id}
                         aria-label="Delete session"
-                        className="flex-shrink-0 text-stone-300 hover:text-rose-500 disabled:opacity-40 transition-colors"
+                        className="flex-shrink-0 text-stone-300 transition-colors hover:text-rose-500 disabled:opacity-40"
                       >
-                        <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.5}>
+                        <svg className="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.5}>
                           <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
                         </svg>
                       </button>
@@ -230,15 +448,42 @@ export function SummaryView({
   );
 }
 
-function StatCard({ label, value }: { label: string; value: string }) {
+function formatDayShort(date: string, today: string): string {
+  const parsed = new Date(date + "T12:00:00");
+  if (date === today) return "Today";
+  return parsed.toLocaleDateString(
+    "en-GB",
+    date.slice(0, 4) === today.slice(0, 4)
+      ? { day: "numeric", month: "short" }
+      : { day: "numeric", month: "short", year: "numeric" },
+  );
+}
+
+function StatCard({
+  label,
+  value,
+  hint,
+  valueClassName = "",
+}: {
+  label: string;
+  value: string;
+  hint?: string;
+  valueClassName?: string;
+}) {
   return (
-    <div className="bg-white rounded-xl border border-cream-200 p-3 text-center hover:border-lavender-200 transition-colors">
-      <div className="text-[10px] font-bold text-stone-400 uppercase tracking-wider mb-1">
+    <div className="rounded-xl border border-cream-200 bg-white p-3 text-center transition-colors hover:border-lavender-200">
+      <div className="mb-1 text-[10px] font-bold uppercase tracking-wider text-stone-400">
         {label}
       </div>
-      <div className="text-lg font-bold text-lavender-500 font-pomo">
+      <div
+        className={`truncate text-lg font-bold text-lavender-500 font-pomo ${valueClassName}`}
+        title={value}
+      >
         {value}
       </div>
+      {hint && (
+        <div className="mt-0.5 text-[10px] font-medium text-stone-400">{hint}</div>
+      )}
     </div>
   );
 }

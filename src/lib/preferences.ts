@@ -1,12 +1,17 @@
+import { isYmdLocal } from "./date";
 import { DEFAULT_SETTINGS, normalizeSettings, type PomoSettings } from "./pomo";
 
 export const DEFAULT_CATCHUP_LOOKBACK_DAYS = 14;
+export const MAX_DAILY_GOALS = 400;
+export const MAX_DAILY_GOAL_MINUTES = 1440;
 
 export interface Preferences {
   pomo: PomoSettings;
   splashSound: boolean;
   autoCatchup: boolean;
   catchupLookbackDays: number;
+  /** Focus goal in minutes, keyed by local calendar date (YYYY-MM-DD). */
+  dailyGoals: Record<string, number>;
 }
 
 export const DEFAULT_PREFERENCES: Preferences = {
@@ -14,6 +19,7 @@ export const DEFAULT_PREFERENCES: Preferences = {
   splashSound: true,
   autoCatchup: true,
   catchupLookbackDays: DEFAULT_CATCHUP_LOOKBACK_DAYS,
+  dailyGoals: {},
 };
 
 function clampLookback(value: number): number {
@@ -21,9 +27,57 @@ function clampLookback(value: number): number {
   return Math.min(60, Math.max(1, Math.round(value)));
 }
 
+function pruneGoals(entries: [string, number][]): Record<string, number> {
+  entries.sort(([a], [b]) => a.localeCompare(b));
+  return Object.fromEntries(entries.slice(-MAX_DAILY_GOALS));
+}
+
+/** Validates a persisted goal map and drops zero/invalid entries. */
+export function normalizeDailyGoals(value: unknown): Record<string, number> {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return {};
+  const entries: [string, number][] = [];
+  for (const [date, raw] of Object.entries(value as Record<string, unknown>)) {
+    if (!isYmdLocal(date)) continue;
+    const minutes = Number(raw);
+    if (!Number.isFinite(minutes) || minutes <= 0) continue;
+    entries.push([
+      date,
+      Math.min(MAX_DAILY_GOAL_MINUTES, Math.max(1, Math.round(minutes))),
+    ]);
+  }
+  return pruneGoals(entries);
+}
+
+export function getDailyGoal(preferences: Preferences, date: string): number {
+  return preferences.dailyGoals[date] ?? 0;
+}
+
+/** Set (or clear with 0) a single date's goal without touching other dates. */
+export function withDailyGoal(
+  preferences: Preferences,
+  date: string,
+  minutes: number,
+): Preferences {
+  if (!isYmdLocal(date)) return preferences;
+  const dailyGoals = { ...preferences.dailyGoals };
+  if (!Number.isFinite(minutes) || minutes <= 0) {
+    delete dailyGoals[date];
+  } else {
+    dailyGoals[date] = Math.min(
+      MAX_DAILY_GOAL_MINUTES,
+      Math.max(1, Math.round(minutes)),
+    );
+  }
+  return {
+    ...preferences,
+    dailyGoals: pruneGoals(Object.entries(dailyGoals)),
+  };
+}
+
 /**
  * Normalizes persisted preferences and folds in legacy per-key values
  * (`unitrack:pomo:settings`, `unitrack:pomo:splashSound`) on first load.
+ * The old global `dailyGoal` is intentionally ignored.
  */
 export function normalizePreferences(
   value: unknown,
@@ -53,5 +107,6 @@ export function normalizePreferences(
         ? raw.catchupLookbackDays
         : DEFAULT_PREFERENCES.catchupLookbackDays,
     ),
+    dailyGoals: normalizeDailyGoals(raw.dailyGoals),
   };
 }
