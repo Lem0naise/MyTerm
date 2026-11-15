@@ -105,12 +105,13 @@ src/
                               TodoModal, TaskFocusModal, TodoItem, CompletedSection
     schedule/                 TodayView, DayColumn, WeekNav, EventCard
     pomo/                     PomoView, PomoTimer, timerState/Leader, sessionSave,
-                              SplashScreen, FloatingPomo, MyDayPanel
+                              SplashScreen, FloatingPomo, MyDayPanel, CyclePalette,
+                              TaskChip
     settings/                 Timetable/Modules/Focus/Data sections + guest import
     Auth.tsx, Nav.tsx, SettingsView.tsx, AccountPanel.tsx, Brand.tsx,
     ErrorBoundary.tsx, GlobalHotkeys.tsx, icons.tsx
   hooks/                      useGuestMode, useLocalCache, useGroupCollapse, useHashTab, useTodayLocal
-  lib/                        types.ts, tasks.ts, pomo.ts, preferences.ts,
+  lib/                        types.ts, tasks.ts, pomo.ts, cycle.ts, preferences.ts,
                               timetableStatus.ts, moduleColors.ts, date.ts,
                               duration.ts, brand.ts, linkify.tsx, cx.ts
   index.css                   Tailwind v4 theme tokens
@@ -234,6 +235,11 @@ anchors, cross-tab sync). Do not add narration-only comments.
   owns the global tick. Views must not add their own timer intervals.
 - Session saving goes through `usePomoSessions().addSession` (which also toasts)
   and `components/pomo/sessionSave.ts`.
+- Focus → Start a focus cycle uses a tap-to-build palette (`CyclePalette`) with
+  today's My Day tasks plus Break/Long break buttons. Tapping a task fills the
+  last blank work block or appends one; repetitive taps append repeated blocks.
+  The pure builder lives in `src/lib/cycle.ts`. Dragging onto a block remains an
+  optional way to replace that block's task.
 - The Focus Summary is range-scoped (`today`, `7d`, `30d`, `6m`, `all`). Its
   stats/daily rows live in `src/lib/pomo.ts` (`getSessionsInRange`,
   `getRangeStats`, `getDailyTotals`); the chart scale is the best day **inside

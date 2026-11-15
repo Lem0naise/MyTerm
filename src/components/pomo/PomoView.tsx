@@ -35,7 +35,15 @@ import { getTodayLocal } from "../../lib/date";
 import { selectMyDay } from "../../lib/tasks";
 import type { Todo } from "../../lib/types";
 import { FloatingPomo } from "./FloatingPomo";
-import { MyDayPanel, MyDayTaskPicker, TaskDragChip } from "./MyDayPanel";
+import { MyDayPanel, MyDayTaskPicker } from "./MyDayPanel";
+import { TaskDragChip } from "./TaskChip";
+import { CyclePalette } from "./CyclePalette";
+import {
+  addBreakToCycle,
+  addTaskToCycle,
+  createEmptyCycle,
+  undoLastBlock,
+} from "../../lib/cycle";
 import {
   assignedSlotLabels,
   taskDndCollision,
@@ -266,12 +274,13 @@ function BeginView({
   onStart: (blocks: CycleBlock[]) => void;
   onCancel: () => void;
 }) {
-  const [cycleBlocks, setCycleBlocks] = useState<CycleBlock[]>([
-    { type: "work", duration: settings.work, id: genBlockId() },
-  ]);
+  const [cycleBlocks, setCycleBlocks] = useState<CycleBlock[]>(() =>
+    createEmptyCycle(settings.work, genBlockId()),
+  );
   const [customBlockId, setCustomBlockId] = useState<number | null>(null);
-  const [armedTaskId, setArmedTaskId] = useState<string | null>(null);
   const [activeTaskId, setActiveTaskId] = useState<string | null>(null);
+  // Ignore the click that follows a drag, so dropping a task doesn't also add it.
+  const suppressTapUntilRef = useRef(0);
 
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 6 } }),
@@ -323,7 +332,6 @@ function BeginView({
       ),
     );
     setActiveTaskId(null);
-    setArmedTaskId(null);
     setCustomBlockId(null);
   };
 
@@ -352,12 +360,38 @@ function BeginView({
     );
   };
 
+  const addTask = (taskId: string) => {
+    if (Date.now() < suppressTapUntilRef.current) return;
+    const task = myDayById.get(taskId);
+    if (!task) return;
+    setCycleBlocks((prev) =>
+      addTaskToCycle(prev, task, settings.work, genBlockId()),
+    );
+    setCustomBlockId(null);
+  };
+
+  const addBreak = (type: "short-break" | "long-break") => {
+    const duration =
+      type === "short-break" ? settings.shortBreak : settings.longBreak;
+    setCycleBlocks((prev) =>
+      addBreakToCycle(prev, type, duration, genBlockId()),
+    );
+    setCustomBlockId(null);
+  };
+
+  const undo = () => {
+    setCycleBlocks((prev) => undoLastBlock(prev, settings.work, genBlockId()));
+    setCustomBlockId(null);
+  };
+
   const handleDragStart = (event: DragStartEvent) => {
     const taskId = event.active.data.current?.taskId;
     if (typeof taskId === "string") setActiveTaskId(taskId);
+    suppressTapUntilRef.current = Date.now() + 500;
   };
 
   const handleDragEnd = (event: DragEndEvent) => {
+    suppressTapUntilRef.current = Date.now() + 500;
     setActiveTaskId(null);
     const taskId = event.active.data.current?.taskId;
     const data = event.over?.data.current as
@@ -375,17 +409,7 @@ function BeginView({
     assignTaskToBlock(data.blockId, task);
   };
 
-  const handleArmTask = (taskId: string | null) => {
-    setArmedTaskId(taskId);
-    setCustomBlockId(null);
-  };
-
   const handleBlockClick = (block: CycleBlock) => {
-    if (armedTaskId) {
-      const task = myDayById.get(armedTaskId);
-      if (task) assignTaskToBlock(block.id, task);
-      return;
-    }
     setCustomBlockId((prev) => (prev === block.id ? null : block.id));
   };
 
@@ -419,10 +443,11 @@ function BeginView({
       onDragEnd={handleDragEnd}
       onDragCancel={() => setActiveTaskId(null)}
     >
-      <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_16rem] items-start">
+      <h3 className="mb-3 text-lg font-bold font-hand text-3xl text-stone-600">
+        Start a focus cycle
+      </h3>
+      <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_18rem] items-start">
         <div className="space-y-4">
-          <h3 className="text-lg font-bold font-hand text-3xl text-stone-600">Start a focus cycle</h3>
-
           <div className="bg-white rounded-xl border border-cream-200 p-5 text-center space-y-3">
             <p className="text-sm text-stone-500">
               {workCount} work · {breakCount} break
@@ -444,21 +469,31 @@ function BeginView({
           </div>
 
           <div className="bg-white rounded-xl border border-cream-200 p-3 space-y-2">
-            <div className="flex items-center justify-between mb-1">
+            <div className="flex items-center justify-between gap-2 mb-1">
               <p className="text-xs font-bold text-stone-400 uppercase tracking-wider">Blocks</p>
-              <button
-                onClick={() =>
-                  setCycleBlocks([
-                    { type: "work", duration: settings.work, id: genBlockId() },
-                    { type: "short-break", duration: settings.shortBreak, id: genBlockId() },
-                    { type: "work", duration: settings.work, id: genBlockId() },
-                    { type: "long-break", duration: settings.longBreak, id: genBlockId() },
-                  ])
-                }
-                className="text-[10px] font-bold text-rose-400 hover:text-rose-500 uppercase"
-              >
-                Reset Classic
-              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  onClick={undo}
+                  disabled={cycleBlocks.length === 0}
+                  className="text-[10px] font-bold text-stone-400 hover:text-stone-600 uppercase disabled:opacity-30"
+                >
+                  Undo last
+                </button>
+                <button
+                  onClick={() => {
+                    setCustomBlockId(null);
+                    setCycleBlocks([
+                      { type: "work", duration: settings.work, id: genBlockId() },
+                      { type: "short-break", duration: settings.shortBreak, id: genBlockId() },
+                      { type: "work", duration: settings.work, id: genBlockId() },
+                      { type: "long-break", duration: settings.longBreak, id: genBlockId() },
+                    ]);
+                  }}
+                  className="text-[10px] font-bold text-rose-400 hover:text-rose-500 uppercase"
+                >
+                  Reset Classic
+                </button>
+              </div>
             </div>
 
             {cycleBlocks.length === 0 ? (
@@ -474,7 +509,6 @@ function BeginView({
                     index={i}
                     total={cycleBlocks.length}
                     selectedTask={b.taskId ? myDayById.get(b.taskId) : undefined}
-                    armedTaskId={armedTaskId}
                     customOpen={customBlockId === b.id}
                     subjectOptions={subjectOptions}
                     onMove={moveBlock}
@@ -490,9 +524,15 @@ function BeginView({
             )}
 
             <div className="flex gap-2 flex-wrap pt-1">
-              <button onClick={() => addBlock("work")} className="px-2.5 py-1 text-[10px] font-bold border-2 border-dashed border-rose-300 text-rose-400 rounded-lg hover:bg-rose-50">+ Work</button>
-              <button onClick={() => addBlock("short-break")} className="px-2.5 py-1 text-[10px] font-bold border-2 border-dashed border-mint-300 text-mint-500 rounded-lg hover:bg-mint-50">+ Break</button>
-              <button onClick={() => addBlock("long-break")} className="px-2.5 py-1 text-[10px] font-bold border-2 border-dashed border-mint-300 text-mint-500 rounded-lg hover:bg-mint-50">+ Long Break</button>
+              <button
+                onClick={() => addBlock("work")}
+                className="px-2.5 py-1 text-[10px] font-bold border-2 border-dashed border-rose-300 text-rose-400 rounded-lg hover:bg-rose-50"
+              >
+                + Empty work
+              </button>
+              <span className="text-[10px] text-stone-300 self-center">
+                Breaks are in the cycle palette
+              </span>
             </div>
 
             {cycleBlocks.length > 0 && (
@@ -522,14 +562,15 @@ function BeginView({
           </div>
         </div>
 
-        <MyDayPanel
+        <CyclePalette
           tasks={myDayTasks}
           assignedLabels={assignedLabels}
-          armedTaskId={armedTaskId}
-          onArmTask={handleArmTask}
+          onTaskTap={addTask}
+          onAddBreak={addBreak}
+          breakMinutes={{ short: settings.shortBreak, long: settings.longBreak }}
           onGoToTodos={onGoToTodos}
           loading={myDayLoading}
-          className="lg:sticky lg:top-4"
+          className="order-first lg:order-none lg:sticky lg:top-4"
         />
       </div>
 
@@ -551,7 +592,6 @@ function CycleBlockRow({
   index,
   total,
   selectedTask,
-  armedTaskId,
   customOpen,
   subjectOptions,
   onMove,
@@ -566,7 +606,6 @@ function CycleBlockRow({
   index: number;
   total: number;
   selectedTask?: MyDayTask;
-  armedTaskId: string | null;
   customOpen: boolean;
   subjectOptions: string[];
   onMove: (id: number, dir: -1 | 1) => void;
@@ -595,9 +634,7 @@ function CycleBlockRow({
         ref={setNodeRef}
         className={`flex items-center gap-2 px-2.5 py-1.5 rounded-lg border transition-colors ${
           isWork ? "border-rose-200 bg-rose-50/40" : "border-mint-200 bg-mint-50/40"
-        } ${isOver ? "ring-2 ring-amber-300 border-amber-300 bg-amber-50/60" : ""} ${
-          armedTaskId && isWork ? "ring-1 ring-rose-200" : ""
-        }`}
+        } ${isOver ? "ring-2 ring-amber-300 border-amber-300 bg-amber-50/60" : ""}`}
       >
         <button onClick={() => onMove(block.id, -1)} disabled={index === 0} className="text-stone-300 hover:text-stone-500 disabled:opacity-20 text-xs leading-none">&#8593;</button>
         <button onClick={() => onMove(block.id, 1)} disabled={index === total - 1} className="text-stone-300 hover:text-stone-500 disabled:opacity-20 text-xs leading-none">&#8595;</button>
@@ -624,7 +661,7 @@ function CycleBlockRow({
                   : "border-dashed border-cream-200 text-stone-300 italic hover:border-cream-300"
               }`}
             >
-              {taskLabel || (isOver ? "Drop to assign" : armedTaskId ? "Tap to assign" : "Drop or tap a task")}
+              {taskLabel || (isOver ? "Drop to assign" : "No task — tap to customise")}
             </button>
             {hasTask && (
               <button
@@ -895,7 +932,7 @@ function TimerView({
       onDragEnd={handleDragEnd}
       onDragCancel={() => setActiveTaskId(null)}
     >
-      <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_16rem] items-start">
+      <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_18rem] items-start">
         <div className="text-center space-y-6">
           {/* Topic */}
           <div className="font-bold text-stone-600 font-hand text-2xl" title={taskLabel}>

@@ -1,78 +1,9 @@
-import { useDraggable } from "@dnd-kit/core";
 import { SunIcon } from "../icons";
+import { DraggableTaskChip, ModuleBadge } from "./TaskChip";
 import type { MyDayTask } from "./myDay";
 
-function ModuleBadge({ name }: { name: string }) {
-  return (
-    <span className="flex-shrink-0 text-[8px] px-1 py-0.5 bg-lavender-100 text-lavender-600 rounded font-bold uppercase tracking-wider max-w-[70px] truncate">
-      {name}
-    </span>
-  );
-}
-
-/** Presentational chip, also used inside the drag overlay. */
-export function TaskDragChip({
-  task,
-  className = "",
-}: {
-  task: MyDayTask;
-  className?: string;
-}) {
-  return (
-    <div
-      className={`flex items-center gap-1.5 px-2 py-1.5 rounded-lg border border-amber-200 bg-white text-[11px] font-semibold text-stone-700 ${className}`}
-    >
-      <span className="truncate max-w-[160px]">{task.title}</span>
-      {task.moduleName && <ModuleBadge name={task.moduleName} />}
-    </div>
-  );
-}
-
-function DraggableTaskChip({
-  task,
-  assigned,
-  armed,
-  onArm,
-}: {
-  task: MyDayTask;
-  assigned: string[];
-  armed: boolean;
-  onArm: (id: string | null) => void;
-}) {
-  const { attributes, listeners, setNodeRef, isDragging } = useDraggable({
-    id: `myday:${task._id}`,
-    data: { type: "myday-task", taskId: task._id },
-  });
-
-  return (
-    <button
-      ref={setNodeRef}
-      type="button"
-      {...listeners}
-      {...attributes}
-      onClick={() => onArm(armed ? null : task._id)}
-      title={`${task.title}${assigned.length > 0 ? ` — assigned to ${assigned.join(", ")}` : ""}`}
-      className={`w-full flex items-center gap-1.5 px-2 py-1.5 rounded-lg border text-left touch-none transition-colors ${
-        armed
-          ? "border-rose-300 bg-rose-50 ring-2 ring-rose-200"
-          : "border-cream-200 bg-white hover:border-amber-300"
-      } ${isDragging ? "opacity-40" : ""}`}
-    >
-      <span className="flex-1 min-w-0 text-[11px] font-semibold text-stone-700 truncate">
-        {task.title}
-      </span>
-      {task.moduleName && <ModuleBadge name={task.moduleName} />}
-      {assigned.length > 0 && (
-        <span className="flex-shrink-0 text-[8px] px-1 py-0.5 bg-rose-100 text-rose-500 rounded font-bold uppercase tracking-wider">
-          {assigned.join(" ")}
-        </span>
-      )}
-    </button>
-  );
-}
-
 /** Shared empty state for My Day panels/pickers. */
-function MyDayEmptyState({
+export function MyDayEmptyState({
   hint,
   onGoToTodos,
 }: {
@@ -121,7 +52,7 @@ export function MyDayTaskPicker({
   if (tasks.length === 0) {
     return (
       <MyDayEmptyState
-        hint="Add tasks to My Day from the to-do tab."
+        hint="Add tasks to My Day from the Tasks tab."
         onGoToTodos={onGoToTodos}
       />
     );
@@ -129,19 +60,19 @@ export function MyDayTaskPicker({
 
   return (
     <div className="flex gap-1.5 flex-wrap">
-      {tasks.map((t) => (
+      {tasks.map((task) => (
         <button
-          key={t._id}
-          onClick={() => onSelect(t._id)}
-          title={t.title}
+          key={task._id}
+          onClick={() => onSelect(task._id)}
+          title={task.title}
           className={`inline-flex items-center gap-1.5 max-w-full text-xs px-2.5 py-1.5 rounded-lg font-medium transition-colors border ${
-            selectedId === t._id
+            selectedId === task._id
               ? "border-amber-300 bg-amber-50 text-amber-700"
               : "border-cream-200 bg-white text-stone-500 hover:border-amber-200"
           }`}
         >
-          {t.moduleName && <ModuleBadge name={t.moduleName} />}
-          <span className="truncate">{t.title}</span>
+          {task.moduleName && <ModuleBadge name={task.moduleName} />}
+          <span className="truncate">{task.title}</span>
         </button>
       ))}
     </div>
@@ -185,7 +116,7 @@ export function MyDayPanel({
         </div>
       ) : tasks.length === 0 ? (
         <MyDayEmptyState
-          hint="Add tasks from the to-do tab to plan your focus."
+          hint="Add tasks from the Tasks tab to plan your focus."
           onGoToTodos={onGoToTodos}
         />
       ) : (
@@ -200,7 +131,7 @@ export function MyDayPanel({
                 task={task}
                 assigned={assignedLabels?.[task._id] ?? []}
                 armed={armedTaskId === task._id}
-                onArm={onArmTask}
+                onTap={() => onArmTask(armedTaskId === task._id ? null : task._id)}
               />
             ))}
           </div>
