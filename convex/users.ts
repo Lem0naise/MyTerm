@@ -17,6 +17,7 @@ export const viewer = query({
       .collect();
 
     return {
+      id: userId,
       name: user.name ?? null,
       email: user.email ?? null,
       createdAt: user._creationTime,

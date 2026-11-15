@@ -1,5 +1,6 @@
 import { startTimer } from "./timerState";
-import { loadSettings, type CycleBlock } from "./usePomoData";
+import { getPreferences } from "../../data/preferencesStore";
+import type { CycleBlock } from "../../lib/pomo";
 
 export interface StartableTask {
   _id: string;
@@ -12,7 +13,7 @@ export interface StartableTask {
  * running timer up on mount, so the caller only needs to switch tabs.
  */
 export function startPomoForTask(task: StartableTask): void {
-  const settings = loadSettings();
+  const settings = getPreferences().pomo;
   const block: CycleBlock = {
     type: "work",
     duration: settings.work,

@@ -1,4 +1,3 @@
-import { useState, useEffect } from "react";
 import type { PomoTimer } from "./PomoTimer";
 
 export function FloatingPomo({
@@ -6,15 +5,9 @@ export function FloatingPomo({
   onNavigate,
 }: {
   timer: PomoTimer;
+  tick: number;
   onNavigate: () => void;
 }) {
-  const [, setTick] = useState(0);
-
-  useEffect(() => {
-    const id = setInterval(() => setTick((t) => t + 1), 1000);
-    return () => clearInterval(id);
-  }, []);
-
   const isStopwatch = timer.mode === "stopwatch";
   const elapsed = timer.getElapsedSeconds();
   const mins = Math.floor(elapsed / 60);

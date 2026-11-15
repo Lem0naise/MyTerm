@@ -1,32 +1,10 @@
 import { useState, useEffect, useRef } from "react";
 import { getTimerInstance } from "./timerState";
 import { isTimerOwner } from "./timerLeader";
-
-let splashSoundEnabled = true;
-try {
-  splashSoundEnabled = localStorage.getItem("unitrack:pomo:splashSound") !== "false";
-} catch {
-  /* ignore */
-}
-
-// eslint-disable-next-line react-refresh/only-export-components
-export function toggleSplashSound() {
-  splashSoundEnabled = !splashSoundEnabled;
-  try {
-    localStorage.setItem("unitrack:pomo:splashSound", String(splashSoundEnabled));
-  } catch {
-    /* ignore */
-  }
-  return splashSoundEnabled;
-}
-
-// eslint-disable-next-line react-refresh/only-export-components
-export function getSplashSoundEnabled() {
-  return splashSoundEnabled;
-}
+import { isSplashSoundEnabled } from "../../data/preferencesStore";
 
 function playChime(descending = false) {
-  if (!splashSoundEnabled) return;
+  if (!isSplashSoundEnabled()) return;
   try {
     const ctx = new (window.AudioContext || (window as unknown as { AudioContext: typeof AudioContext }).AudioContext)();
     const baseNotes = [523.25, 659.25, 783.99]; // C5, E5, G5 — ascending

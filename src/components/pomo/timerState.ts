@@ -1,5 +1,5 @@
 import { PomoTimer } from "./PomoTimer";
-import type { CycleBlock } from "./usePomoData";
+import type { CycleBlock } from "../../lib/pomo";
 
 let instance: PomoTimer | null = null;
 
@@ -165,15 +165,4 @@ export function consumeCycleCompleted(): boolean {
 export function clearTimer(): void {
   instance = null;
   localStorage.removeItem(PERSIST_KEY);
-}
-
-// Session-save toast notification
-export let lastSavedSession: { mins: number; topic: string } | null = null;
-export function notifySessionSaved(mins: number, topic: string) {
-  lastSavedSession = { mins, topic };
-}
-export function consumeSavedSession(): { mins: number; topic: string } | null {
-  const s = lastSavedSession;
-  lastSavedSession = null;
-  return s;
 }

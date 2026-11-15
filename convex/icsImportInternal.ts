@@ -3,6 +3,7 @@
 import { internalMutation } from "./_generated/server";
 import { v } from "convex/values";
 import type { Id } from "./_generated/dataModel";
+import { removeEventsWithDependents } from "./lib/cleanup";
 
 export const storeIcsData = internalMutation({
   args: {
@@ -26,50 +27,35 @@ export const storeIcsData = internalMutation({
     ),
   },
   handler: async (ctx, { userId, feedUrl, feedName, events }) => {
-    // Create or update feed record
+    // Create or update the feed record
     const existingFeed = await ctx.db
       .query("icalFeeds")
       .withIndex("by_user", (q) => q.eq("userId", userId))
       .filter((q) => q.eq(q.field("url"), feedUrl))
       .unique();
 
-    // Upsert feed record; returns the feedId regardless of which branch ran
-    const feedId = await (async () => {
-      if (existingFeed) {
-        await ctx.db.patch(existingFeed._id, { lastSynced: Date.now() });
-        // Remove old events and their occurrences for this feed before re-importing
-        const oldEvents = await ctx.db
-          .query("timetableEvents")
-          .withIndex("by_feed", (q) => q.eq("icalFeedId", existingFeed._id))
-          .collect();
-        for (const e of oldEvents) {
-          const oldOccurrences = await ctx.db
-            .query("occurrences")
-            .withIndex("by_event", (q) => q.eq("eventId", e._id))
-            .collect();
-          for (const occ of oldOccurrences) {
-            await ctx.db.delete(occ._id);
-          }
-          await ctx.db.delete(e._id);
-        }
-        return existingFeed._id;
-      } else {
-        return await ctx.db.insert("icalFeeds", {
-          userId,
-          url: feedUrl,
-          name: feedName,
-          lastSynced: Date.now(),
-        });
-      }
-    })();
+    let feedId: Id<"icalFeeds">;
+    if (existingFeed) {
+      await ctx.db.patch(existingFeed._id, {
+        lastSynced: Date.now(),
+        name: feedName,
+      });
+      feedId = existingFeed._id;
+    } else {
+      feedId = await ctx.db.insert("icalFeeds", {
+        userId,
+        url: feedUrl,
+        name: feedName,
+        lastSynced: Date.now(),
+      });
+    }
 
-    // Insert events, auto-assigning modules by pattern matching
     const modules = await ctx.db
       .query("modules")
       .withIndex("by_user", (q) => q.eq("userId", userId))
       .collect();
 
-    function matchModule(title: string): string | undefined {
+    function matchModule(title: string): Id<"modules"> | undefined {
       for (const mod of modules) {
         for (const pattern of mod.patterns) {
           try {
@@ -84,10 +70,52 @@ export const storeIcsData = internalMutation({
       return undefined;
     }
 
+    // Upsert by UID so re-importing a feed preserves event ids, and therefore
+    // occurrence history and linked catch-up tasks.
+    const existingEvents = await ctx.db
+      .query("timetableEvents")
+      .withIndex("by_feed", (q) => q.eq("icalFeedId", feedId))
+      .collect();
+    const byUid = new Map<string, (typeof existingEvents)[number]>();
+    const bySignature = new Map<string, (typeof existingEvents)[number]>();
+    const signature = (
+      event: Pick<
+        (typeof events)[number],
+        | "title"
+        | "startTime"
+        | "endTime"
+        | "isRecurring"
+        | "dayOfWeek"
+        | "specificDate"
+        | "recurrenceStart"
+      >,
+    ) =>
+      [
+        event.title,
+        event.startTime,
+        event.endTime ?? "",
+        event.isRecurring,
+        event.dayOfWeek ?? "",
+        event.specificDate ?? "",
+        event.recurrenceStart ?? "",
+      ].join("|");
+    for (const existing of existingEvents) {
+      if (existing.icalUid) byUid.set(existing.icalUid, existing);
+      bySignature.set(signature(existing), existing);
+    }
+
+    const seenIds = new Set<string>();
+
     for (const event of events) {
-      const moduleId = matchModule(event.title) as Id<"modules"> | undefined;
-      await ctx.db.insert("timetableEvents", {
-        userId,
+      // Fall back to a stable signature so calendars without UIDs (and older
+      // imports with random fallback UIDs) still keep their event identity.
+      const existing =
+        byUid.get(event.uid) ?? bySignature.get(signature(event));
+      if (existing) seenIds.add(existing._id);
+      // Preserve a user-assigned module; otherwise pattern-match the new title.
+      const moduleId = existing?.moduleId ?? matchModule(event.title);
+
+      const fields = {
         title: event.title,
         description: event.description,
         location: event.location,
@@ -98,11 +126,29 @@ export const storeIcsData = internalMutation({
         recurrenceStart: event.recurrenceStart,
         recurrenceEnd: event.recurrenceEnd,
         specificDate: event.specificDate,
-        source: "ical",
-        icalFeedId: feedId,
         icalUid: event.uid,
         moduleId,
-      });
+      };
+
+      if (existing) {
+        await ctx.db.patch(existing._id, fields);
+      } else {
+        await ctx.db.insert("timetableEvents", {
+          userId,
+          source: "ical",
+          icalFeedId: feedId,
+          ...fields,
+        });
+      }
+    }
+
+    // Events that disappeared from the feed are removed, but their tasks are
+    // unlinked rather than deleted.
+    const vanishedIds = existingEvents
+      .filter((event) => !seenIds.has(event._id))
+      .map((event) => event._id);
+    if (vanishedIds.length > 0) {
+      await removeEventsWithDependents(ctx, userId, vanishedIds);
     }
 
     return feedId;

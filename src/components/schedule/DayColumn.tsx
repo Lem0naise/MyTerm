@@ -1,25 +1,11 @@
-import { useQuery } from "convex/react";
-import { api } from "../../../convex/_generated/api";
-import { useLocalCache } from "../../hooks/useLocalCache";
-import type { Id } from "../../../convex/_generated/dataModel";
-
-type TodayEvent = {
-  _id: Id<"timetableEvents">;
-  title: string;
-  location?: string;
-  startTime: string;
-  endTime?: string;
-  moduleName?: string;
-  occurrence: {
-    _id: Id<"occurrences">;
-    status: "pending" | "done" | "todo";
-  } | null;
-};
+import { useTimetableForDate } from "../../data/useTimetableEvents";
+import { moduleColor } from "../../lib/moduleColors";
+import type { TimetableEvent } from "../../lib/types";
 
 function getTimeOffset(timeStr: string) {
-  const [h, m] = timeStr.split(":").map(Number);
+  const [hours, minutes] = timeStr.split(":").map(Number);
   const pxPerHour = 56;
-  const offsetHours = Math.max(0, h - 8 + m / 60);
+  const offsetHours = Math.max(0, hours - 8 + minutes / 60);
   return offsetHours * pxPerHour;
 }
 
@@ -32,78 +18,87 @@ export function DayColumn({
   day: { date: string; dayOfWeek: number; label: string; dateNum: number };
   todayStr: string;
   currentTime: string;
-  onSelectEvent: (event: TodayEvent) => void;
+  onSelectEvent: (event: TimetableEvent) => void;
 }) {
-  const liveEvents = useQuery(api.timetable.getForDate, {
-    date: day.date,
-    dayOfWeek: day.dayOfWeek,
-  });
-  const events = useLocalCache(`week:${day.date}`, liveEvents) as
-    | TodayEvent[]
-    | null
-    | undefined;
+  const { events } = useTimetableForDate(day.date, day.dayOfWeek);
   const isToday = day.date === todayStr;
 
   return (
     <div
-      className={`flex-1 border-r border-cream-100 relative min-w-[100px] ${
+      className={`relative min-w-[100px] flex-1 border-r border-cream-100 ${
         isToday ? "bg-rose-50/10" : ""
       }`}
     >
-      {Array.from({ length: 15 }, (_, i) => i + 8).map((h) => (
-        <div
-          key={h}
-          className="h-[56px] border-b border-cream-50"
-        />
+      {Array.from({ length: 15 }, (_, index) => index + 8).map((hour) => (
+        <div key={hour} className="h-[56px] border-b border-cream-50" />
       ))}
 
       {isToday && (
         <div
-          className="absolute left-0 right-0 border-t-2 border-rose-400 z-20 flex items-center"
+          className="absolute left-0 right-0 z-20 flex items-center border-t-2 border-rose-400"
           style={{ top: getTimeOffset(currentTime) }}
         >
-          <div className="w-2 h-2 rounded-full bg-rose-400 absolute -left-1 -translate-y-1/2" />
+          <div className="absolute -left-1 h-2 w-2 -translate-y-1/2 rounded-full bg-rose-400" />
         </div>
       )}
 
       {events?.map((event) => {
         const top = getTimeOffset(event.startTime);
-        const height = event.endTime
-          ? getTimeOffset(event.endTime) - top
-          : 56;
+        const height = event.endTime ? getTimeOffset(event.endTime) - top : 56;
         const status = event.occurrence?.status ?? "pending";
         const isDone = status === "done";
         const isTodo = status === "todo";
+        const isSkipped = status === "skipped";
         const isPast =
           day.date < todayStr ||
-          (isToday && event.startTime < currentTime);
-        const isUnresolvedPast = isPast && !isDone && !isTodo;
+          (isToday &&
+            (event.endTime
+              ? event.endTime < currentTime
+              : event.startTime < currentTime));
+        const isActive =
+          isToday &&
+          !isDone &&
+          event.startTime <= currentTime &&
+          (!event.endTime || event.endTime > currentTime);
+        const needsCatchup = isPast && !isDone && !isTodo && !isSkipped;
+        const accent = event.moduleName
+          ? moduleColor(event.moduleName, event.moduleColor)
+          : undefined;
 
         return (
           <button
             key={event._id}
+            type="button"
             onClick={() => onSelectEvent(event)}
-            className={`absolute left-1 right-1 rounded-md p-1 overflow-hidden border text-left transition-all hover:ring-1 hover:z-30 block ${
+            className={`absolute left-1 right-1 block overflow-hidden rounded-md border p-1 text-left transition-all hover:z-30 hover:ring-1 ${
               isDone
-                ? "bg-stone-100 border-stone-200 opacity-60 text-stone-400"
+                ? "border-stone-200 bg-stone-100 text-stone-400 opacity-60"
                 : isTodo
-                  ? "bg-amber-100/80 border-amber-200 text-amber-800"
-                  : isUnresolvedPast
-                    ? "bg-rose-100 border-rose-300 text-rose-800"
-                    : "bg-lavender-50/90 border-lavender-200 text-lavender-800"
-            } ${isUnresolvedPast ? "animate-pulse shadow-sm" : ""}`}
-            style={{ top, height: Math.max(height, 22) }}
+                  ? "border-amber-200 bg-amber-100/80 text-amber-800"
+                  : isSkipped
+                    ? "border-stone-200 bg-stone-50 text-stone-400 opacity-70"
+                    : needsCatchup
+                      ? "border-rose-300 bg-rose-100 text-rose-600"
+                      : isActive
+                        ? "border-lavender-200 bg-lavender-50 text-lavender-800 shadow-sm"
+                        : "border-lavender-200 bg-lavender-50/90 text-lavender-800"
+            } ${needsCatchup ? "animate-pulse" : ""}`}
+            style={{
+              top,
+              height: Math.max(height, 22),
+              borderLeft: accent ? `3px solid ${accent}` : undefined,
+            }}
           >
-            <div className="text-[10px] font-bold truncate leading-tight">
+            <div className="truncate text-[10px] font-bold leading-tight">
               {event.title}
             </div>
             {event.moduleName && (
-              <div className="text-[9px] truncate opacity-70 font-medium leading-none">
+              <div className="truncate text-[9px] font-medium leading-none opacity-70">
                 {event.moduleName}
               </div>
             )}
             {height >= 36 && event.location && (
-              <div className="text-[9px] truncate opacity-80 font-medium leading-none">
+              <div className="truncate text-[9px] font-medium leading-none opacity-80">
                 {event.location}
               </div>
             )}

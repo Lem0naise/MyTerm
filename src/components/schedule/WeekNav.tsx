@@ -1,3 +1,6 @@
+import { IconButton } from "../ui/Button";
+import { ChevronLeftIcon, ChevronRightIcon } from "../icons";
+
 export function WeekNav({
   weekDays,
   selectedDate,
@@ -19,46 +22,33 @@ export function WeekNav({
   onNextWeek: () => void;
 }) {
   return (
-    <div className="flex items-center justify-between mb-4 bg-white p-1.5 rounded-xl border border-cream-200 shadow-sm">
-      <button
-        onClick={onPrevWeek}
-        className="p-2 rounded-lg text-stone-400 hover:text-stone-700 hover:bg-cream-100 transition-colors"
-      >
-        <svg
-          className="w-4 h-4"
-          fill="none"
-          viewBox="0 0 24 24"
-          stroke="currentColor"
-          strokeWidth={2.5}
-        >
-          <path
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            d="M15 19l-7-7 7-7"
-          />
-        </svg>
-      </button>
+    <div className="mb-4 flex items-center justify-between rounded-xl border border-cream-200 bg-white p-1.5 shadow-sm">
+      <IconButton label="Previous week" onClick={onPrevWeek}>
+        <ChevronLeftIcon />
+      </IconButton>
 
-      <div className="flex gap-1 sm:gap-2 flex-1 mx-2">
+      <div className="mx-2 flex flex-1 gap-1 sm:gap-2">
         {weekDays.map((day) => {
           const isSelected = day.date === selectedDate;
           const isToday = day.date === todayStr;
           return (
             <button
               key={day.date}
+              type="button"
+              aria-pressed={isSelected}
               onClick={() => onSelectDay(day.date)}
-              className={`flex-1 flex flex-col items-center py-1 sm:py-2 rounded-lg transition-all ${
+              className={`flex flex-1 flex-col items-center rounded-lg py-1 transition-all sm:py-2 ${
                 isSelected
-                  ? "bg-rose-400 shadow-sm text-white"
+                  ? "bg-rose-400 text-white shadow-sm"
                   : isToday
                     ? "bg-rose-50 text-rose-500 hover:bg-rose-100"
                     : "text-stone-400 hover:bg-cream-100"
               }`}
             >
-              <span className="text-[10px] sm:text-xs font-bold uppercase tracking-wider opacity-80 mb-0.5">
+              <span className="mb-0.5 text-[10px] font-bold uppercase tracking-wider opacity-80 sm:text-xs">
                 {day.label}
               </span>
-              <span className="text-sm sm:text-base font-black">
+              <span className="text-sm font-black sm:text-base">
                 {day.dateNum}
               </span>
             </button>
@@ -66,24 +56,9 @@ export function WeekNav({
         })}
       </div>
 
-      <button
-        onClick={onNextWeek}
-        className="p-2 rounded-lg text-stone-400 hover:text-stone-700 hover:bg-cream-100 transition-colors"
-      >
-        <svg
-          className="w-4 h-4"
-          fill="none"
-          viewBox="0 0 24 24"
-          stroke="currentColor"
-          strokeWidth={2.5}
-        >
-          <path
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            d="M9 5l7 7-7 7"
-          />
-        </svg>
-      </button>
+      <IconButton label="Next week" onClick={onNextWeek}>
+        <ChevronRightIcon />
+      </IconButton>
     </div>
   );
 }

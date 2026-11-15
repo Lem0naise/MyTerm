@@ -1,159 +1,170 @@
-import type { Id } from "../../../convex/_generated/dataModel";
+import type { TimetableEvent } from "../../lib/types";
+import { eventFlags } from "../../data/useEventActions";
+import { STATUS_META } from "../../lib/timetableStatus";
+import { moduleColor } from "../../lib/moduleColors";
+import { BookmarkIcon, CheckIcon, EditIcon, RotateIcon } from "../icons";
 
-type LinkedTodo = {
-  _id: Id<"todos">;
-  title: string;
-  description?: string;
-  dueDate?: string;
-  highPriority: boolean;
-  completed: boolean;
-  category?: "lecture_catchup" | "project" | "other";
-  subTasks?: { id: string; title: string; done: boolean }[];
-  manualProgress?: number;
-  estimateMinutes?: number;
-  linkedEventId?: Id<"timetableEvents">;
-  moduleId?: Id<"modules">;
-};
-
-type TodayEvent = {
-  _id: Id<"timetableEvents">;
-  title: string;
-  description?: string;
-  location?: string;
-  startTime: string;
-  endTime?: string;
-  moduleName?: string;
-  occurrence: {
-    _id: Id<"occurrences">;
-    status: "pending" | "done" | "todo";
-    todoId?: Id<"todos">;
-    linkedTodo?: LinkedTodo;
-  } | null;
-};
+export interface EventCardProps {
+  event: TimetableEvent;
+  date: string;
+  today: string;
+  currentTime: string;
+  variant?: "full" | "compact";
+  onToggleDone: () => void;
+  onAddTodo: () => void;
+  onEditTodo: () => void;
+  onSkip: () => void;
+  onRestore: () => void;
+}
 
 export function EventCard({
   event,
-  isDone,
-  isTodo,
-  isUnresolvedPast,
+  date,
+  today,
+  currentTime,
+  variant = "full",
   onToggleDone,
-  onMarkTodo,
-}: {
-  event: TodayEvent;
-  isDone: boolean;
-  isTodo: boolean;
-  isUnresolvedPast: boolean;
-  onToggleDone: () => void;
-  onMarkTodo: () => void;
-}) {
+  onAddTodo,
+  onEditTodo,
+  onSkip,
+  onRestore,
+}: EventCardProps) {
+  const flags = eventFlags(event, date, today, currentTime);
+  const { isDone, isTodo, isSkipped, needsCatchup, timeState } = flags;
+  const linked = event.occurrence?.linkedTodo;
+  const status = STATUS_META[flags.status];
+  const accent = event.moduleName
+    ? moduleColor(event.moduleName, event.moduleColor)
+    : undefined;
+
+  const containerClass = isDone
+    ? "border-stone-100 bg-stone-50 opacity-60"
+    : isTodo
+      ? "border-amber-200 bg-amber-50"
+      : isSkipped
+        ? "border-stone-200 bg-stone-50/60 opacity-70"
+        : needsCatchup
+          ? "border-rose-200 bg-rose-50 ring-1 ring-rose-100 shadow-sm"
+          : timeState === "active"
+            ? "border-lavender-200 bg-lavender-50 shadow-sm"
+            : "border-cream-200 bg-white shadow-sm hover:border-cream-300";
+
+  const timeLabel = `${event.startTime}${event.endTime ? `–${event.endTime}` : ""}`;
+
   return (
     <div
-      className={`rounded-xl border p-3 transition-all text-sm ${
-        isDone
-          ? "bg-stone-50 border-stone-100 opacity-60"
-          : isTodo
-            ? "bg-amber-50 border-amber-200"
-            : isUnresolvedPast
-              ? "bg-rose-50 border-rose-200 ring-1 ring-rose-100 shadow-sm"
-              : "bg-white border-cream-200 hover:border-cream-300 shadow-sm"
-      }`}
+      className={`rounded-xl border p-3 text-sm transition-all ${
+        variant === "compact" ? "px-2.5 py-2" : ""
+      } ${containerClass}`}
+      style={accent ? { borderLeft: `3px solid ${accent}` } : undefined}
     >
-      <div className="flex items-start gap-2.5 w-full">
+      <div className="flex items-start gap-2.5">
         <button
+          type="button"
           onClick={onToggleDone}
-          className={`mt-0.5 w-4 h-4 rounded border flex-shrink-0 flex items-center justify-center transition-colors ${
+          aria-label={isDone ? "Mark as not done" : "Mark as done"}
+          className={`mt-0.5 flex h-4 w-4 flex-shrink-0 items-center justify-center rounded border transition-colors ${
             isDone
-              ? "bg-mint-400 border-mint-400"
-              : "border-stone-300 hover:border-mint-400 bg-white"
+              ? "border-mint-400 bg-mint-400"
+              : "border-stone-300 bg-white hover:border-mint-400"
           }`}
         >
-          {isDone && (
-            <svg className="w-2.5 h-2.5 text-white" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={4}>
-              <path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" />
-            </svg>
-          )}
+          {isDone && <CheckIcon className="h-2.5 w-2.5 text-white" />}
         </button>
 
-        <div className="flex-1 min-w-0">
-          <div className="flex items-baseline gap-1.5 flex-wrap">
+        <div className="min-w-0 flex-1">
+          <div className="flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5">
             <span
-              className={`font-bold text-sm ${
-                isDone
-                  ? "line-through text-stone-400"
-                  : "text-stone-700"
+              className={`font-bold ${
+                isDone ? "text-stone-400 line-through" : "text-stone-700"
               }`}
             >
               {event.title}
             </span>
             {event.moduleName && (
-              <span className="text-[10px] px-1.5 py-0.5 bg-lavender-100 text-lavender-600 rounded font-bold uppercase tracking-wider truncate max-w-[100px]">
+              <span className="max-w-[110px] truncate rounded bg-lavender-100 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-lavender-600">
                 {event.moduleName}
               </span>
             )}
-            {isUnresolvedPast && (
-              <span className="text-[10px] uppercase tracking-wider font-bold px-1.5 py-0.5 rounded bg-rose-100 text-rose-500">
+            {needsCatchup && (
+              <span className="rounded bg-rose-100 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-rose-500">
                 Catch up?
               </span>
             )}
+            {isSkipped && (
+              <span className={`rounded px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wider ${status.bg} ${status.color}`}>
+                Skipped
+              </span>
+            )}
+            {timeState === "active" && !isDone && (
+              <span className="rounded bg-lavender-100 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-lavender-600">
+                Now
+              </span>
+            )}
             <span className="text-xs font-semibold text-stone-400">
-              {event.startTime}
-              {event.endTime ? `-${event.endTime}` : ""}
+              {timeLabel}
             </span>
           </div>
           {event.location && (
-            <p className="text-xs font-medium text-stone-400">
-              {event.location}
-            </p>
+            <p className="text-xs font-medium text-stone-400">{event.location}</p>
           )}
-          {event.description && !isDone && (
-            <p className="text-xs text-stone-500 mt-1.5 line-clamp-2 leading-snug">
+          {variant === "full" && event.description && !isDone && (
+            <p className="mt-1.5 line-clamp-2 text-xs leading-snug text-stone-500">
               {event.description}
             </p>
           )}
         </div>
 
         {!isDone && (
-          <div className="flex flex-col gap-1.5">
-            <button
-              onClick={onMarkTodo}
-              title={
-                isTodo
-                  ? event.occurrence?.linkedTodo
-                    ? "Edit linked todo"
-                    : "Remove from todos"
-                  : "Add to todos"
-              }
-              className={`flex-shrink-0 flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-bold transition-all ${
-                isTodo
-                  ? "text-amber-600 bg-amber-100 ring-1 ring-amber-200"
-                  : isUnresolvedPast
-                    ? "text-white bg-rose-400 hover:bg-rose-500 shadow-sm"
-                    : "text-stone-400 bg-cream-100 hover:text-amber-600 hover:bg-amber-50"
-              }`}
-            >
-              {isTodo && event.occurrence?.linkedTodo ? (
-                <>
-                  <svg className="w-3 h-3" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.5}>
-                    <path strokeLinecap="round" strokeLinejoin="round" d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" />
-                  </svg>
-                  Edit
-                </>
-              ) : isTodo ? (
-                <>
-                  <svg className="w-3 h-3" fill="currentColor" viewBox="0 0 24 24">
-                    <path d="M5 5a2 2 0 012-2h10a2 2 0 012 2v16l-7-3.5L5 21V5z" />
-                  </svg>
-                  Added
-                </>
-              ) : (
-                <>
-                  <svg className="w-3 h-3" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.5}>
-                    <path strokeLinecap="round" strokeLinejoin="round" d="M5 5a2 2 0 012-2h10a2 2 0 012 2v16l-7-3.5L5 21V5z" />
-                  </svg>
-                  Todo
-                </>
-              )}
-            </button>
+          <div className="flex flex-shrink-0 flex-col items-end gap-1">
+            {isTodo && linked ? (
+              <button
+                type="button"
+                onClick={onEditTodo}
+                title="Edit linked task"
+                className="flex items-center gap-1 rounded-lg bg-amber-100 px-2 py-1.5 text-[10px] font-bold text-amber-700 ring-1 ring-amber-200 transition-colors hover:bg-amber-200"
+              >
+                <EditIcon className="h-3 w-3" />
+                Task
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={onAddTodo}
+                title={isTodo ? "Open linked task" : "Add a catch-up task"}
+                className={`flex items-center gap-1 rounded-lg px-2 py-1.5 text-[10px] font-bold transition-colors ${
+                  isTodo
+                    ? "bg-amber-100 text-amber-700 ring-1 ring-amber-200 hover:bg-amber-200"
+                    : needsCatchup
+                      ? "bg-rose-400 text-white shadow-sm hover:bg-rose-500"
+                      : "bg-cream-100 text-stone-500 hover:bg-amber-50 hover:text-amber-700"
+                }`}
+              >
+                <BookmarkIcon filled={isTodo} className="h-3 w-3" />
+                {isTodo ? "Added" : "Task"}
+              </button>
+            )}
+            {isSkipped ? (
+              <button
+                type="button"
+                onClick={onRestore}
+                title="Restore this lecture"
+                className="flex items-center gap-1 rounded-lg bg-cream-100 px-2 py-1 text-[10px] font-bold text-stone-500 transition-colors hover:bg-cream-200"
+              >
+                <RotateIcon className="h-3 w-3" />
+                Restore
+              </button>
+            ) : (
+              needsCatchup && (
+                <button
+                  type="button"
+                  onClick={onSkip}
+                  className="rounded-lg px-2 py-1 text-[10px] font-bold text-stone-400 transition-colors hover:bg-cream-100 hover:text-stone-600"
+                >
+                  Skip
+                </button>
+              )
+            )}
           </div>
         )}
       </div>

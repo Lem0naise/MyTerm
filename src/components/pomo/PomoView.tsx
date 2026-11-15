@@ -1,6 +1,4 @@
 import { useState, useRef, useEffect, useMemo, useCallback } from "react";
-import { useQuery } from "convex/react";
-import { api } from "../../../convex/_generated/api";
 import {
   DndContext,
   DragOverlay,
@@ -11,38 +9,44 @@ import {
   useSensors,
 } from "@dnd-kit/core";
 import type { DragEndEvent, DragStartEvent } from "@dnd-kit/core";
-import { getTimerInstance, startTimer, startStopwatch, stopTimer, persist, lastCompletedInfo, consumeCycleCompleted, consumeSavedSession, notifySessionSaved } from "./timerState";
-import type { TimerPhase } from "./PomoTimer";
 import {
-  loadSettings,
-  saveSettings,
-  usePomoData,
-  getTodayTotal,
-  getStatistics,
-  getTotalsByDate,
-  TOPIC_COLORS,
-  getLocalDate,
-  type PomoSession,
-  type PomoSettings,
-  type CycleBlock,
-  type AddSessionFn,
-} from "./usePomoData";
-import { useGuest } from "../../hooks/useGuestMode";
-import { useGuestPomoSessions } from "../../hooks/useGuestPomoSessions";
-import { useGuestTodos } from "../../hooks/useGuestTodos";
+  getTimerInstance,
+  startTimer,
+  startStopwatch,
+  stopTimer,
+  persist,
+  consumeCycleCompleted,
+} from "./timerState";
+import type { TimerPhase } from "./PomoTimer";
+import type {
+  PomoSession,
+  PomoSettings,
+  CycleBlock,
+  AddSessionFn,
+} from "../../lib/pomo";
+import { usePomoSessions } from "../../data/usePomoSessions";
+import { useTodos } from "../../data/useTodos";
+import { useModules } from "../../data/useModules";
+import { usePreferences, updatePomoSettings } from "../../data/preferencesStore";
+import { useToast } from "../../data/toastContext";
 import { getTodayLocal } from "../../lib/date";
-import { formatDuration } from "../../lib/duration";
+import { selectMyDay } from "../../lib/tasks";
+import type { Todo } from "../../lib/types";
 import { FloatingPomo } from "./FloatingPomo";
 import { MyDayPanel, MyDayTaskPicker, TaskDragChip } from "./MyDayPanel";
 import {
   assignedSlotLabels,
-  selectMyDayTasks,
   taskDndCollision,
   type MyDayTask,
 } from "./myDay";
 import { DenseTimerView, TimerDial } from "./TimerDisplay";
 import { usePomoDensity, type PomoDensity } from "./usePomoDensity";
-import type { Todo } from "../todos/utils";
+import { saveWorkMinutes } from "./sessionSave";
+import { MenuView } from "./MenuView";
+import { CompleteView } from "./CompleteView";
+import { StopwatchBeginView } from "./StopwatchBeginView";
+import { LogView } from "./LogView";
+import { SummaryView } from "./SummaryView";
 
 type PomoView = "menu" | "begin" | "timer" | "complete" | "log" | "summary";
 
@@ -83,57 +87,32 @@ export function PomoView({
     const timer = getTimerInstance();
     return timer?.mode === "stopwatch" ? "stopwatch" : "timer";
   });
-  const [settings, setSettings] = useState<PomoSettings>(loadSettings);
-  const [toast, setToast] = useState<{ message: string; type: "success" | "error" } | null>(null);
+  const prefs = usePreferences();
+  const settings = prefs.pomo;
+  const updateSettings = (next: PomoSettings) => updatePomoSettings(next);
+
   const density = usePomoDensity();
   const denseTimer = view === "timer" && density !== "full";
   const immersive = view === "timer" && density === "micro";
 
-  const { isGuest } = useGuest();
-  const authPomo = usePomoData();
-  const guestPomo = useGuestPomoSessions(isGuest);
-  const { sessions, addSession, removeSession, clearAll } = isGuest ? guestPomo : authPomo;
+  const { sessions, addSession, removeSession, clearAll } = usePomoSessions();
+  const { todos, loading: todosLoading } = useTodos({ includeCompleted: false });
+  const modules = useModules();
+  const myDayTasks = selectMyDay(todos, getTodayLocal());
+  const { push } = useToast();
 
-  const todosQuery = useQuery(api.todos.list, { includeCompleted: false });
-  const guestTodoData = useGuestTodos(isGuest);
-  const todos: Todo[] = isGuest
-    ? (guestTodoData.todos as unknown as Todo[]).filter((t) => !t.completed)
-    : ((todosQuery ?? []) as unknown as Todo[]);
-  const todosLoading = !isGuest && todosQuery === undefined;
-  const myDayTasks = selectMyDayTasks(todos, getTodayLocal());
-  const modulesQuery = useQuery(api.modules.list);
-  const modules: { _id: string; name: string }[] =
-    isGuest ? [] : (modulesQuery ?? []) as { _id: string; name: string }[];
-
-  const updateSettings = (s: PomoSettings) => {
-    setSettings(s);
-    saveSettings(s);
-  };
-
-  const showToast = useCallback((message: string, type: "success" | "error" = "success") => {
-    setToast({ message, type });
-    const id = setTimeout(() => setToast(null), 3000);
-    return () => clearTimeout(id);
-  }, []);
-
-  // Toast on session saves — polled via ref to avoid render-time side effects
-  const [savedToast, setSavedToast] = useState<{ mins: number; topic: string } | null>(null);
-  const savedToastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  useEffect(() => {
-    savedToastTimer.current = setInterval(() => {
-      const s = consumeSavedSession();
-      if (s) setSavedToast(s);
-    }, 500);
-    return () => {
-      if (savedToastTimer.current) clearInterval(savedToastTimer.current);
-    };
-  }, []);
+  const showToast = useCallback(
+    (message: string, type: "success" | "error" = "success") => {
+      push(message, type);
+    },
+    [push],
+  );
 
   useEffect(() => {
     onImmersiveChange?.(immersive);
   }, [immersive, onImmersiveChange]);
 
-  // Restore the app chrome if the Pomo tab unmounts while immersive.
+  // Restore the app chrome if the Focus tab unmounts while immersive.
   useEffect(() => {
     return () => onImmersiveChange?.(false);
   }, [onImmersiveChange]);
@@ -150,8 +129,8 @@ export function PomoView({
   return (
     <div className={rootClass}>
       {!denseTimer && (
-        <h2 className="text-2xl font-bold text-stone-700 font-hand text-4xl leading-tight mb-6">
-          pomo
+        <h2 className="mb-6 font-hand text-4xl font-bold leading-tight text-stone-700">
+          focus
         </h2>
       )}
 
@@ -172,7 +151,7 @@ export function PomoView({
       {view === "begin" && pomoMode === "timer" && (
         <BeginView
           settings={settings}
-          todos={todos}
+          todos={todos ?? []}
           modules={modules}
           myDayTasks={myDayTasks}
           myDayLoading={todosLoading}
@@ -235,10 +214,10 @@ export function PomoView({
       )}
       {view === "log" && (
         <LogView
-          todos={todos}
+          todos={todos ?? []}
           modules={modules}
           addSession={addSession}
-          onDone={() => { setView("menu"); showToast("Session logged!", "success"); }}
+          onDone={() => setView("menu")}
           onCancel={() => setView("menu")}
         />
       )}
@@ -251,188 +230,13 @@ export function PomoView({
         />
       )}
 
-      {toast && (
-        <div className="fixed top-4 right-4 z-[100] pointer-events-none">
-          <div
-            className={`px-4 py-3 rounded-xl shadow-lg border text-sm font-bold pointer-events-auto ${
-              toast.type === "success"
-                ? "bg-mint-50 border-mint-200 text-mint-600"
-                : "bg-rose-50 border-rose-200 text-rose-600"
-            }`}
-          >
-            {toast.message}
-          </div>
-        </div>
-      )}
-
-      {savedToast && (
-        <SessionToast mins={savedToast.mins} topic={savedToast.topic} />
-      )}
-
       {view !== "timer" && timer?.isRunning && (
-        <FloatingPomo timer={timer} onNavigate={() => setView("timer")} />
+        <FloatingPomo
+          timer={timer}
+          tick={pomoTick}
+          onNavigate={() => setView("timer")}
+        />
       )}
-    </div>
-  );
-}
-
-/* ── Menu View ── */
-function MenuView({
-  settings,
-  onUpdateSettings,
-  sessions,
-  pomoMode,
-  onModeChange,
-  hasActiveTimer,
-  onResume,
-  onBegin,
-  onLog,
-  onSummary,
-}: {
-  settings: PomoSettings;
-  onUpdateSettings: (s: PomoSettings) => void;
-  sessions: PomoSession[];
-  pomoMode: "timer" | "stopwatch";
-  onModeChange: (m: "timer" | "stopwatch") => void;
-  hasActiveTimer: boolean;
-  onResume: () => void;
-  onBegin: () => void;
-  onLog: () => void;
-  onSummary: () => void;
-}) {
-  const [editingGoal, setEditingGoal] = useState(false);
-  const [goalInput, setGoalInput] = useState(String(settings.dailyGoal));
-  const todayTotal = getTodayTotal(sessions);
-  const pct = Math.min((todayTotal / settings.dailyGoal) * 100, 100);
-
-  return (
-    <div className="space-y-5">
-      {/* Daily Goal */}
-      <div className="bg-white rounded-2xl border border-cream-200 p-5">
-        <div className="flex items-center justify-between mb-3">
-          <h3 className="text-2xl font-bold font-hand text-stone-600">today's goal</h3>
-          {!editingGoal && (
-            <button
-              onClick={() => { setEditingGoal(true); setGoalInput(String(settings.dailyGoal)); }}
-              className="text-xs font-bold text-rose-400 hover:text-rose-500"
-            >
-              Edit
-            </button>
-          )}
-        </div>
-
-        {editingGoal ? (
-          <div className="flex gap-2">
-            <input
-              type="number"
-              value={goalInput}
-              onChange={(e) => setGoalInput(e.target.value)}
-              min="1"
-              step="30"
-              className="flex-1 px-3 py-2 text-sm border border-cream-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-rose-300"
-              autoFocus
-              onKeyDown={(e) => {
-                if (e.key === "Enter") {
-                  const v = parseInt(goalInput);
-                  if (v > 0) { onUpdateSettings({ ...settings, dailyGoal: v }); setEditingGoal(false); }
-                }
-              }}
-            />
-            <button
-              onClick={() => {
-                const v = parseInt(goalInput);
-                if (v > 0) { onUpdateSettings({ ...settings, dailyGoal: v }); setEditingGoal(false); }
-              }}
-              className="px-3 py-2 bg-rose-400 text-white text-sm font-bold rounded-lg hover:bg-rose-500"
-            >
-              Save
-            </button>
-            <button
-              onClick={() => setEditingGoal(false)}
-              className="px-3 py-2 bg-cream-100 text-stone-500 text-sm font-bold rounded-lg hover:bg-cream-200"
-            >
-              Cancel
-            </button>
-          </div>
-        ) : (
-          <>
-            <div className="w-full h-8 bg-cream-200 rounded-full overflow-hidden mb-2">
-              <div
-                className="h-full bg-rose-400 rounded-full transition-all duration-500"
-                style={{ width: `${pct}%` }}
-              />
-            </div>
-            <p className="text-sm font-bold text-stone-500 text-center">
-              {todayTotal} / {settings.dailyGoal} minutes
-            </p>
-          </>
-        )}
-      </div>
-
-      {/* Mode toggle */}
-      <div className="flex bg-cream-100 rounded-xl p-1 mb-3">
-        <button
-          onClick={() => onModeChange("timer")}
-          className={`flex-1 py-2 text-sm font-bold rounded-lg transition-colors ${
-            pomoMode === "timer" ? "bg-white text-rose-500 shadow-sm" : "text-stone-400 hover:text-stone-600"
-          }`}
-        >
-          Pomo
-        </button>
-        <button
-          onClick={() => onModeChange("stopwatch")}
-          className={`flex-1 py-2 text-sm font-bold rounded-lg transition-colors ${
-            pomoMode === "stopwatch" ? "bg-white text-amber-600 shadow-sm" : "text-stone-400 hover:text-stone-600"
-          }`}
-        >
-          Stopwatch
-        </button>
-      </div>
-
-      {/* Menu Grid */}
-      <div className="grid grid-cols-2 gap-3">
-        {hasActiveTimer ? (
-          <button
-            onClick={onResume}
-            className="col-span-2 py-8 bg-rose-400 hover:bg-rose-500 text-white rounded-2xl shadow-sm transition-all hover:shadow-md flex items-center justify-center gap-4 animate-pulse"
-          >
-            <svg className="w-10 h-10 fill-white" viewBox="0 0 24 24">
-              <polygon points="5,3 19,12 5,21" />
-            </svg>
-            <span className="text-xl font-bold font-hand text-3xl">Resume</span>
-          </button>
-        ) : (
-          <button
-            onClick={onBegin}
-            className="col-span-2 py-8 bg-rose-400 hover:bg-rose-500 text-white rounded-2xl shadow-sm transition-all hover:shadow-md flex items-center justify-center gap-4"
-          >
-            <svg className="w-10 h-10 fill-white" viewBox="0 0 24 24">
-              <polygon points="5,3 19,12 5,21" />
-            </svg>
-            <span className="text-xl font-bold font-hand text-3xl">Begin</span>
-          </button>
-        )}
-
-        <button
-          onClick={onLog}
-          className="py-5 bg-white border border-cream-200 hover:border-rose-200 hover:bg-rose-50 rounded-2xl transition-all flex flex-col items-center gap-2"
-        >
-          <svg className="w-6 h-6 text-rose-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-            <path strokeLinecap="round" strokeLinejoin="round" d="M12 5v14M5 12h14" />
-          </svg>
-          <span className="text-sm font-bold font-hand text-xl text-stone-600">Log</span>
-        </button>
-
-        <button
-          onClick={onSummary}
-          className="py-5 bg-white border border-cream-200 hover:border-lavender-200 hover:bg-lavender-50 rounded-2xl transition-all flex flex-col items-center gap-2"
-        >
-          <svg className="w-6 h-6 text-lavender-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-            <path strokeLinecap="round" strokeLinejoin="round" d="M3 3h7v7H3zM14 3h7v7h-7zM14 14h7v7h-7zM3 14h7v7H3z" />
-          </svg>
-          <span className="text-sm font-bold font-hand text-xl text-stone-600">Summary</span>
-        </button>
-      </div>
     </div>
   );
 }
@@ -612,7 +416,7 @@ function BeginView({
     >
       <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_16rem] items-start">
         <div className="space-y-4">
-          <h3 className="text-lg font-bold font-hand text-3xl text-stone-600">Start Pomo</h3>
+          <h3 className="text-lg font-bold font-hand text-3xl text-stone-600">Start a focus cycle</h3>
 
           <div className="bg-white rounded-xl border border-cream-200 p-5 text-center space-y-3">
             <p className="text-sm text-stone-500">
@@ -975,15 +779,7 @@ function TimerView({
     if (!timer.isRunning) { stopTimer(); onEnd(); return; }
     if (timer.phase?.type === "work") {
       const elapsed = timer.stop();
-      if (elapsed > 0) {
-        const d = new Date();
-        const topic = timer.topic || timer.taskName || "Work";
-        addSession(getLocalDate(), d.toTimeString().split(" ")[0], elapsed, topic, {
-          taskId: timer.phase?.taskId,
-          taskName: timer.taskName,
-        });
-        notifySessionSaved(elapsed, topic);
-      }
+      saveWorkMinutes(timer, elapsed, addSession);
     } else {
       timer.stop();
     }
@@ -994,14 +790,8 @@ function TimerView({
   const handleSkip = () => {
     if (!timer.isRunning || timer.isComplete()) return;
     if (timer.phase?.type === "work") {
-      const d = new Date();
       const elapsed = timer.stop();
-      const topic = timer.topic || timer.taskName || "Work";
-      addSession(getLocalDate(), d.toTimeString().split(" ")[0], elapsed, topic, {
-        taskId: timer.phase?.taskId,
-        taskName: timer.taskName,
-      });
-      notifySessionSaved(elapsed, topic);
+      saveWorkMinutes(timer, elapsed, addSession);
     } else {
       timer.stop();
     }
@@ -1023,14 +813,8 @@ function TimerView({
       return;
     }
     // Save current work session
-    const d = new Date();
     const elapsed = timer.stop();
-    const topic = timer.topic || timer.taskName || "Work";
-    addSession(getLocalDate(), d.toTimeString().split(" ")[0], elapsed, topic, {
-      taskId: timer.phase?.taskId,
-      taskName: timer.taskName,
-    });
-    notifySessionSaved(elapsed, topic);
+    saveWorkMinutes(timer, elapsed, addSession);
     // Insert break and skip to it
     timer.insertBreakAfterCurrent(settings.shortBreak);
     persist();
@@ -1223,7 +1007,7 @@ function TimerView({
 
 /* ── Today's session log on timer view ── */
 function SessionLog({ sessions }: { sessions: PomoSession[] }) {
-  const today = getLocalDate();
+  const today = getTodayLocal();
   const todaySessions = sessions.filter((s) => s.date === today && s.topic !== "Break");
 
   // Also count break time
@@ -1526,105 +1310,6 @@ function FuturePhaseCard({
   );
 }
 
-/* ── Complete View ── */
-function CompleteView({
-  onRestart,
-  onMenu,
-}: {
-  onRestart: () => void;
-  onMenu: () => void;
-}) {
-  const { mins, topic } = lastCompletedInfo;
-
-  return (
-    <div className="text-center space-y-6 py-12">
-      <div className="text-6xl mb-2">
-        <svg className="w-20 h-20 mx-auto text-mint-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1}>
-          <path strokeLinecap="round" strokeLinejoin="round" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z" />
-        </svg>
-      </div>
-      <h3 className="text-2xl font-bold font-hand text-4xl text-stone-600">
-        cycle complete!
-      </h3>
-      <p className="text-stone-500">
-        {mins} minutes of work{topic ? ` on ${topic}` : ""}
-      </p>
-      <div className="flex gap-3 justify-center pt-4">
-        <button
-          onClick={onRestart}
-          className="px-6 py-2.5 bg-rose-400 hover:bg-rose-500 text-white font-bold rounded-xl text-sm transition-colors shadow-sm"
-        >
-          Start Another
-        </button>
-        <button
-          onClick={onMenu}
-          className="px-6 py-2.5 bg-cream-100 hover:bg-cream-200 text-stone-500 font-bold rounded-xl text-sm transition-colors"
-        >
-          Menu
-        </button>
-      </div>
-    </div>
-  );
-}
-
-/* ── Stopwatch Begin View ── */
-function StopwatchBeginView({
-  myDayTasks,
-  myDayLoading,
-  onGoToTodos,
-  onStart,
-  onCancel,
-}: {
-  myDayTasks: MyDayTask[];
-  myDayLoading: boolean;
-  onGoToTodos?: () => void;
-  onStart: (topic: string, taskName: string, taskId: string) => void;
-  onCancel: () => void;
-}) {
-  const [selectedTask, setSelectedTask] = useState("");
-  const selected = myDayTasks.find((t) => t._id === selectedTask);
-
-  const handleStart = () => {
-    if (!selected) return;
-    onStart(selected.moduleName || selected.title, selected.title, selected._id);
-  };
-
-  return (
-    <div className="space-y-4">
-      <h3 className="text-lg font-bold font-hand text-3xl text-stone-600">Start Stopwatch</h3>
-
-      <div className="bg-white rounded-xl border border-cream-200 p-4 space-y-3">
-        <div className="flex items-center gap-2">
-          <p className="text-xs font-bold text-stone-400 uppercase tracking-wider">
-            Pick from My Day
-          </p>
-          {myDayTasks.length > 0 && (
-            <span className="text-[9px] px-1.5 py-0.5 rounded bg-amber-100 text-amber-700 font-bold">
-              {myDayTasks.length}
-            </span>
-          )}
-        </div>
-        <MyDayTaskPicker
-          tasks={myDayTasks}
-          selectedId={selectedTask}
-          onSelect={setSelectedTask}
-          onGoToTodos={onGoToTodos}
-          loading={myDayLoading}
-        />
-      </div>
-
-      <div className="flex gap-3">
-        <button onClick={onCancel} className="flex-1 py-2.5 bg-cream-100 hover:bg-cream-200 text-stone-500 font-bold rounded-xl text-sm transition-colors">
-          Cancel
-        </button>
-        <button onClick={handleStart} disabled={!selected} className="flex-1 py-2.5 bg-amber-400 hover:bg-amber-500 disabled:bg-stone-200 text-white font-bold rounded-xl text-sm transition-colors shadow-sm">
-          Start
-        </button>
-      </div>
-    </div>
-  );
-}
-
 /* ── Stopwatch View ── */
 const RING_R = 100;
 const RING_GAP = 12;
@@ -1652,11 +1337,6 @@ function StopwatchView({
   const [selectingTask, setSelectingTask] = useState(false);
   const [nextTaskId, setNextTaskId] = useState("");
 
-  useEffect(() => {
-    const id = setInterval(() => forceRender((n) => n + 1), 500);
-    return () => clearInterval(id);
-  }, []);
-
   if (!timer || timer.mode !== "stopwatch") {
     return (
       <div className="text-center py-16">
@@ -1675,31 +1355,17 @@ function StopwatchView({
   const nextTask = myDayTasks.find((t) => t._id === nextTaskId);
 
   const handleEnd = () => {
-    const task = { taskId: timer.taskId, taskName: timer.taskName };
-    const topic = timer.topic || timer.taskName || "Work";
     const elapsedMins = timer.stop();
     if (elapsedMins > 0 && timer.subMode === "work") {
-      const d = new Date();
-      addSession(
-        getLocalDate(),
-        d.toTimeString().split(" ")[0],
-        elapsedMins,
-        topic,
-        task,
-      );
+      saveWorkMinutes(timer, elapsedMins, addSession);
     }
     stopTimer();
     onEnd();
   };
 
   const handleTakeBreak = () => {
-    const task = { taskId: timer.taskId, taskName: timer.taskName };
-    const topic = timer.topic || timer.taskName || "Work";
     const workMins = timer.stop();
-    if (workMins > 0) {
-      const d = new Date();
-      addSession(getLocalDate(), d.toTimeString().split(" ")[0], workMins, topic, task);
-    }
+    if (workMins > 0) saveWorkMinutes(timer, workMins, addSession);
     timer.startBreak();
     persist();
     forceRender((n) => n + 1);
@@ -1848,376 +1514,6 @@ function StopwatchView({
         >
           End
         </button>
-      </div>
-    </div>
-  );
-}
-
-/* ── Log View ── */
-function LogView({
-  todos,
-  modules,
-  addSession,
-  onDone,
-  onCancel,
-}: {
-  todos: { _id: string; title: string; moduleName?: string; category?: string }[];
-  modules: { _id: string; name: string }[];
-  addSession: AddSessionFn;
-  onDone: () => void;
-  onCancel: () => void;
-}) {
-  const [date, setDate] = useState(getLocalDate());
-  const [minutes, setMinutes] = useState("25");
-  const [topic, setTopic] = useState("");
-  const [selectedTaskId, setSelectedTaskId] = useState("");
-
-  const subjectOptions = [...new Set([
-    ...modules.map(m => m.name),
-    ...todos.flatMap((t) => (t.moduleName ? [t.moduleName] : [])),
-  ])].sort();
-
-  const handleTaskSelect = (id: string) => {
-    setSelectedTaskId(id);
-    if (id) {
-      const t = todos.find(td => td._id === id);
-      if (t) {
-        setTopic(t.moduleName || "");
-      }
-    }
-  };
-
-  const handleSave = async () => {
-    const mins = parseFloat(minutes);
-    if (!date || !mins || mins <= 0) return;
-    const selectedTask = todos.find((t) => t._id === selectedTaskId);
-    await addSession(date, new Date().toTimeString().split(" ")[0], mins, topic.trim(), {
-      taskId: selectedTaskId || undefined,
-      taskName: selectedTask?.title,
-    });
-    onDone();
-  };
-
-  return (
-    <div className="space-y-4">
-      <h3 className="text-lg font-bold font-hand text-3xl text-stone-600">Log Session</h3>
-
-      <div className="bg-white rounded-xl border border-cream-200 p-4 space-y-3.5">
-        <div>
-          <label className="block text-xs font-bold text-stone-400 uppercase tracking-wider mb-1">Date</label>
-          <input
-            type="date"
-            value={date}
-            onChange={(e) => setDate(e.target.value)}
-            className="w-full px-3 py-2 text-sm border border-cream-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-rose-300"
-          />
-        </div>
-        <div>
-          <label className="block text-xs font-bold text-stone-400 uppercase tracking-wider mb-1">Minutes</label>
-          <input
-            type="number"
-            value={minutes}
-            onChange={(e) => setMinutes(e.target.value)}
-            min="1"
-            step="1"
-            className="w-full px-3 py-2 text-sm border border-cream-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-rose-300"
-            onKeyDown={(e) => { if (e.key === "Enter") handleSave(); }}
-          />
-        </div>
-        <div>
-          <label className="block text-xs font-bold text-stone-400 uppercase tracking-wider mb-1">Task</label>
-          <select
-            value={selectedTaskId}
-            onChange={(e) => handleTaskSelect(e.target.value)}
-            className="w-full px-3 py-2 text-sm border border-cream-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-rose-300 bg-white text-stone-600"
-          >
-            <option value="">— None —</option>
-            {todos.map(t => (
-              <option key={t._id} value={t._id}>
-                {t.moduleName ? `${t.moduleName} — ` : ""}{t.title}
-              </option>
-            ))}
-          </select>
-        </div>
-        <div>
-          <label className="block text-xs font-bold text-stone-400 uppercase tracking-wider mb-1">
-            Subject
-          </label>
-          <select
-            value={topic}
-            onChange={(e) => setTopic(e.target.value)}
-            className="w-full px-3 py-2 text-sm border border-cream-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-rose-300 bg-white text-stone-600"
-          >
-            <option value="">— None —</option>
-            {subjectOptions.map(s => (
-              <option key={s} value={s}>{s}</option>
-            ))}
-          </select>
-        </div>
-      </div>
-
-      <div className="flex gap-3">
-        <button onClick={onCancel} className="flex-1 py-2.5 bg-cream-100 hover:bg-cream-200 text-stone-500 font-bold rounded-xl text-sm transition-colors">
-          Cancel
-        </button>
-        <button onClick={handleSave} className="flex-1 py-2.5 bg-rose-400 hover:bg-rose-500 text-white font-bold rounded-xl text-sm transition-colors shadow-sm">
-          Save
-        </button>
-      </div>
-    </div>
-  );
-}
-
-/* ── Summary View ── */
-function SummaryView({
-  sessions,
-  onBack,
-  removeSession,
-  clearAll,
-}: {
-  sessions: PomoSession[];
-  onBack: () => void;
-  removeSession: (id: string) => void | Promise<unknown>;
-  clearAll: () => void | Promise<unknown>;
-}) {
-  const stats = getStatistics(sessions);
-  const totals = getTotalsByDate(sessions);
-  const topicMap = useRef(new Map<string, string>());
-  const [debugOpen, setDebugOpen] = useState(false);
-  const [busyId, setBusyId] = useState<string | null>(null);
-
-  // A session is suspicious if it could only come from a corrupted timer
-  // (e.g. a 23h "work" session left running while the tab was suspended).
-  const isSuspicious = (s: PomoSession) => s.minutes > 480 || s.minutes <= 0;
-  const debugSessions = [...sessions].sort((a, b) => b.minutes - a.minutes);
-  const suspicious = debugSessions.filter(isSuspicious);
-
-  const handleDelete = async (id: string) => {
-    if (!confirm("Delete this session?")) return;
-    setBusyId(id);
-    try {
-      await removeSession(id);
-    } finally {
-      setBusyId(null);
-    }
-  };
-
-  const handleDeleteSuspicious = async () => {
-    if (suspicious.length === 0) return;
-    if (!confirm(`Delete ${suspicious.length} suspicious session(s)?`)) return;
-    for (const s of suspicious) {
-      await removeSession(s._id);
-    }
-  };
-
-  const handleClearAll = async () => {
-    if (sessions.length === 0) return;
-    if (!confirm(`Delete ALL ${sessions.length} sessions? This cannot be undone.`)) return;
-    await clearAll();
-  };
-
-  let colorIdx = topicMap.current.size;
-  const allTopics = new Set<string>();
-  totals.forEach((d) => Object.keys(d.topics).forEach((t) => allTopics.add(t)));
-  allTopics.forEach((t) => {
-    if (!topicMap.current.has(t)) {
-      topicMap.current.set(t, TOPIC_COLORS[colorIdx % TOPIC_COLORS.length]);
-      colorIdx++;
-    }
-  });
-
-  return (
-    <div className="space-y-5">
-      <h3 className="text-lg font-bold font-hand text-3xl text-stone-600">Summary</h3>
-
-      {/* Stat cards */}
-      <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-        <StatCard label="Total" value={formatDuration(stats.total)} />
-        <StatCard label="This Week" value={formatDuration(stats.thisWeek)} />
-        <StatCard label="This Month" value={formatDuration(stats.thisMonth)} />
-        <StatCard label="Streak" value={`${stats.currentStreak}d`} />
-        <StatCard
-          label="Best Day"
-          value={stats.bestDay ? formatDuration(stats.bestDay.minutes) : "—"}
-        />
-        <StatCard label="Top Topic" value={stats.topTopic?.name ?? "—"} />
-      </div>
-
-      {/* Day-by-day */}
-      <h4 className="text-sm font-bold text-stone-500 uppercase tracking-wider">Breakdown</h4>
-
-      {totals.length === 0 ? (
-        <p className="text-sm text-stone-400 text-center py-8">No sessions yet. Start your first cycle!</p>
-      ) : (
-        <div className="bg-white rounded-xl border border-cream-200 overflow-hidden">
-          {/* Legend */}
-          <div className="flex flex-wrap gap-3 px-4 py-2 bg-cream-50 border-b border-cream-100">
-            {[...allTopics].map((t) => (
-              <div key={t} className="flex items-center gap-1.5 text-xs font-medium text-stone-500">
-                <div
-                  className="w-3 h-3 rounded"
-                  style={{ backgroundColor: topicMap.current.get(t) }}
-                />
-                {t}
-              </div>
-            ))}
-          </div>
-
-          <div className="max-h-72 overflow-y-auto">
-            {[...totals].reverse().map((day) => {
-              const dayTotal = Math.round(Object.values(day.topics as Record<string, number>).reduce((a, b) => a + b, 0));
-              const h = Math.floor(dayTotal / 60);
-              const m = dayTotal % 60;
-              const maxMins = Math.max(...totals.map((d) => Math.round(Object.values(d.topics as Record<string, number>).reduce((a, b) => a + b, 0))));
-              const todayStr = new Date().toISOString().split("T")[0];
-              const isToday = day.date === todayStr;
-              return (
-                <div
-                  key={day.date}
-                  className={`flex items-center gap-3 px-4 py-2 border-b border-cream-50 text-sm ${isToday ? "bg-rose-50/30" : ""}`}
-                >
-                  <span className={`w-24 text-xs font-bold flex-shrink-0 ${isToday ? "text-rose-500" : "text-stone-500"}`}>
-                    {new Date(day.date).toLocaleDateString("en-GB", { day: "numeric", month: "short" })}
-                    {isToday && " · today"}
-                  </span>
-                  <span className="w-16 text-xs font-bold text-stone-400 text-right flex-shrink-0">
-                    {h > 0 ? `${h}h${String(m).padStart(2, "0")}m` : `${m}m`}
-                  </span>
-                  <div className="flex-1 flex gap-0.5 items-center">
-                    <div className="flex-1 h-4 bg-cream-100 rounded-full overflow-hidden flex">
-                      {Object.entries(day.topics as Record<string, number>).map(([topic, mins]) => {
-                        const w = maxMins > 0 ? (mins / maxMins) * 100 : 0;
-                        return (
-                          <div
-                            key={topic}
-                            className="h-full"
-                            style={{ width: `${w}%`, backgroundColor: topicMap.current.get(topic) }}
-                            title={`${topic}: ${mins.toFixed(0)}m`}
-                          />
-                        );
-                      })}
-                    </div>
-                    <span className="text-[10px] font-bold text-stone-400 w-8 text-right flex-shrink-0">
-                      {dayTotal.toFixed(0)}
-                    </span>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        </div>
-      )}
-
-      <button onClick={onBack} className="w-full py-2.5 bg-cream-100 hover:bg-cream-200 text-stone-500 font-bold rounded-xl text-sm transition-colors">
-        Back
-      </button>
-
-      {/* Hidden debug menu — delete corrupted sessions */}
-      <div className="pt-1">
-        <button
-          onClick={() => setDebugOpen((o) => !o)}
-          className="w-full text-center text-[10px] font-bold uppercase tracking-widest text-stone-200 hover:text-stone-400 transition-colors select-none"
-        >
-          debug
-        </button>
-
-        {debugOpen && (
-          <div className="mt-2 bg-white rounded-xl border border-stone-200 overflow-hidden">
-            <div className="flex items-center justify-between px-3 py-2 bg-stone-50 border-b border-stone-100">
-              <span className="text-xs font-bold text-stone-500 uppercase tracking-wider">
-                Sessions debug
-              </span>
-              <span className="text-[10px] font-bold text-stone-400">
-                {sessions.length} total
-              </span>
-            </div>
-
-            <div className="flex gap-2 px-3 py-2 border-b border-cream-100">
-              <button
-                onClick={handleDeleteSuspicious}
-                disabled={suspicious.length === 0}
-                className="flex-1 py-1.5 text-[10px] font-bold rounded-lg bg-rose-50 text-rose-500 hover:bg-rose-100 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
-              >
-                Delete suspicious ({suspicious.length})
-              </button>
-              <button
-                onClick={handleClearAll}
-                disabled={sessions.length === 0}
-                className="flex-1 py-1.5 text-[10px] font-bold rounded-lg bg-stone-100 text-stone-500 hover:bg-stone-200 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
-              >
-                Clear all
-              </button>
-            </div>
-
-            {debugSessions.length === 0 ? (
-              <p className="text-xs text-stone-400 text-center py-4">No sessions.</p>
-            ) : (
-              <div className="max-h-64 overflow-y-auto">
-                {debugSessions.map((s) => {
-                  const bad = isSuspicious(s);
-                  return (
-                    <div
-                      key={s._id}
-                      className={`flex items-center gap-2 px-3 py-2 border-b border-cream-50 text-xs ${bad ? "bg-rose-50/60" : ""}`}
-                    >
-                      <span className="w-16 flex-shrink-0 text-stone-400 font-bold">{s.date}</span>
-                      <span className="w-12 flex-shrink-0 text-stone-400">{s.time?.slice(0, 5)}</span>
-                      <span className="flex-1 min-w-0 truncate text-stone-600 font-medium">
-                        {s.topic || "Work"}
-                      </span>
-                      <span className={`w-14 flex-shrink-0 text-right font-bold ${bad ? "text-rose-500" : "text-stone-500"}`}>
-                        {formatDuration(s.minutes)}
-                      </span>
-                      <button
-                        onClick={() => handleDelete(s._id)}
-                        disabled={busyId === s._id}
-                        aria-label="Delete session"
-                        className="flex-shrink-0 text-stone-300 hover:text-rose-500 disabled:opacity-40 transition-colors"
-                      >
-                        <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.5}>
-                          <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
-                        </svg>
-                      </button>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-          </div>
-        )}
-      </div>
-    </div>
-  );
-}
-
-function SessionToast({ mins, topic }: { mins: number; topic: string }) {
-  const [visible, setVisible] = useState(true);
-  useEffect(() => {
-    // eslint-disable-next-line react-hooks/set-state-in-effect
-    setVisible(true);
-    const id = setTimeout(() => setVisible(false), 3000);
-    return () => clearTimeout(id);
-  }, [mins, topic]);
-
-  if (!visible) return null;
-
-  return (
-    <div className="fixed bottom-4 right-4 z-[100] pointer-events-none animate-bounce">
-      <div className="px-4 py-3 rounded-xl shadow-lg border text-sm font-bold bg-mint-50 border-mint-200 text-mint-600">
-        {mins}m of {topic} saved!
-      </div>
-    </div>
-  );
-}
-
-function StatCard({ label, value }: { label: string; value: string }) {
-  return (
-    <div className="bg-white rounded-xl border border-cream-200 p-3 text-center hover:border-lavender-200 transition-colors">
-      <div className="text-[10px] font-bold text-stone-400 uppercase tracking-wider mb-1">
-        {label}
-      </div>
-      <div className="text-lg font-bold text-lavender-500 font-pomo">
-        {value}
       </div>
     </div>
   );

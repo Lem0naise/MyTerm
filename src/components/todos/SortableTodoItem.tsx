@@ -1,23 +1,27 @@
 import { useSortable } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import { TodoItem } from "./TodoItem";
-import type { Todo } from "./utils";
+import type { Todo } from "../../lib/types";
 
-export function SortableTodoItem(props: {
-  todo: Todo;
-  onOpen: () => void;
-  onToggleDone: () => void;
-  onEdit?: () => void;
-  onDelete?: () => void;
-  isCatchup?: boolean;
-  isFocus?: boolean;
-  onToggleFocus?: () => void;
-  onSnooze?: (until?: string) => void;
-  onStartPomo?: () => void;
-  selectable?: boolean;
-  selected?: boolean;
-  onSelect?: () => void;
-}) {
+export function SortableTodoItem(
+  props: {
+    todo: Todo;
+    onOpen: () => void;
+    onToggleDone: () => void;
+    onEdit?: () => void;
+    onDelete?: () => void;
+    isCatchup?: boolean;
+    isFocus?: boolean;
+    onToggleFocus?: () => void;
+    onSnooze?: (until?: string) => void;
+    onStartPomo?: () => void;
+    selectable?: boolean;
+    selected?: boolean;
+    onSelect?: () => void;
+    sortable?: boolean;
+  },
+) {
+  const { sortable = true, ...itemProps } = props;
   const {
     attributes,
     listeners,
@@ -27,7 +31,11 @@ export function SortableTodoItem(props: {
     isDragging,
   } = useSortable({
     id: props.todo._id,
-    disabled: props.todo.completed || props.isCatchup || props.selectable,
+    disabled:
+      !sortable ||
+      props.todo.completed ||
+      props.isCatchup ||
+      props.selectable,
   });
 
   const style = {
@@ -40,8 +48,12 @@ export function SortableTodoItem(props: {
   return (
     <div ref={setNodeRef} style={style}>
       <TodoItem
-        {...props}
-        dragHandleProps={{ ...attributes, ...listeners }}
+        {...itemProps}
+        dragHandleProps={
+          sortable && !props.todo.completed && !props.isCatchup && !props.selectable
+            ? { ...attributes, ...listeners }
+            : undefined
+        }
       />
     </div>
   );

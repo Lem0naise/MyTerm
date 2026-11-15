@@ -1,257 +1,319 @@
-import { query, mutation } from "./_generated/server";
+import { mutation } from "./_generated/server";
+import type { MutationCtx } from "./_generated/server";
+import type { Id, Doc } from "./_generated/dataModel";
 import { v } from "convex/values";
 import { getAuthUserId } from "@convex-dev/auth/server";
+import {
+  catchupDescription,
+  catchupTitle,
+  isCatchupCandidate,
+  normalizeLookbackDays,
+  pastOccurrenceDates,
+} from "./lib/catchup";
+import { isYmd } from "./lib/dates";
 
-function ordinalSuffix(n: number): string {
-  const s = ["th", "st", "nd", "rd"];
-  const v = n % 100;
-  return n + (s[(v - 20) % 10] || s[v] || s[0]);
+/** The status a setStatus call may request; "todo" is only reachable via convertToTodo. */
+const SETTABLE_STATUS = v.union(
+  v.literal("pending"),
+  v.literal("done"),
+  v.literal("skipped"),
+);
+
+async function getOwnedEvent(
+  ctx: MutationCtx,
+  userId: Id<"users">,
+  eventId: Id<"timetableEvents">,
+): Promise<Doc<"timetableEvents">> {
+  const event = await ctx.db.get(eventId);
+  if (!event || event.userId !== userId) throw new Error("Event not found");
+  return event;
+}
+
+async function findOccurrence(
+  ctx: MutationCtx,
+  userId: Id<"users">,
+  eventId: Id<"timetableEvents">,
+  date: string,
+) {
+  return await ctx.db
+    .query("occurrences")
+    .withIndex("by_user_event_date", (q) =>
+      q.eq("userId", userId).eq("eventId", eventId).eq("date", date),
+    )
+    .unique();
+}
+
+function requireDate(date: string): string {
+  if (!isYmd(date)) throw new Error("Invalid date");
+  return date;
+}
+
+async function createCatchupTodo(
+  ctx: MutationCtx,
+  userId: Id<"users">,
+  event: Doc<"timetableEvents">,
+  date: string,
+  today: string,
+  occurrenceId: Id<"occurrences">,
+  options: { highPriority?: boolean; dueDate?: string } = {},
+): Promise<Id<"todos">> {
+  const moduleName = event.moduleId
+    ? (await ctx.db.get(event.moduleId))?.name
+    : undefined;
+  const dueDate =
+    options.dueDate && isYmd(options.dueDate)
+      ? options.dueDate
+      : date < today
+        ? today
+        : date;
+
+  const todoId = await ctx.db.insert("todos", {
+    userId,
+    title: catchupTitle(moduleName, date, event.title),
+    description: catchupDescription(date, event.description),
+    dueDate,
+    highPriority: options.highPriority ?? false,
+    completed: false,
+    sourceOccurrenceId: occurrenceId,
+    category: "lecture_catchup",
+    createdAt: Date.now(),
+    moduleId: event.moduleId,
+  });
+  return todoId;
+}
+
+async function setTodoCompleted(
+  ctx: MutationCtx,
+  userId: Id<"users">,
+  todoId: Id<"todos">,
+  completed: boolean,
+): Promise<void> {
+  const todo = await ctx.db.get(todoId);
+  if (!todo || todo.userId !== userId) return;
+  await ctx.db.patch(todoId, {
+    completed,
+    completedAt: completed ? Date.now() : undefined,
+  });
 }
 
 /**
- * Catch-up todos are named after their module and the lecture date, e.g.
- * "Web and Cloud Lecture 16th Oct". Falls back to the raw event title when the
- * event has no module assigned.
+ * Mark a lecture done / pending / skipped. Linked catch-up todo state is synced
+ * in the same transaction so the two views can never disagree.
  */
-function catchupTitle(
-  moduleName: string | undefined,
-  date: string,
-  fallbackTitle: string,
-): string {
-  if (!moduleName) return fallbackTitle;
-  const d = new Date(date + "T12:00:00");
-  const month = d.toLocaleDateString("en-GB", { month: "short" });
-  return `${moduleName} Lecture ${ordinalSuffix(d.getDate())} ${month}`;
-}
-
-export const getForDate = query({
-  args: { date: v.string() },
-  handler: async (ctx, { date }) => {
-    const userId = await getAuthUserId(ctx);
-    if (!userId) return null;
-    return await ctx.db
-      .query("occurrences")
-      .withIndex("by_user_date", (q) => q.eq("userId", userId).eq("date", date))
-      .collect();
-  },
-});
-
 export const setStatus = mutation({
   args: {
     eventId: v.id("timetableEvents"),
     date: v.string(),
-    status: v.union(v.literal("pending"), v.literal("done"), v.literal("todo")),
+    status: SETTABLE_STATUS,
   },
   handler: async (ctx, { eventId, date, status }) => {
     const userId = await getAuthUserId(ctx);
     if (!userId) throw new Error("Not authenticated");
+    await getOwnedEvent(ctx, userId, eventId);
+    requireDate(date);
 
-    // Check if occurrence already exists
-    const existing = await ctx.db
-      .query("occurrences")
-      .withIndex("by_user_event_date", (q) =>
-        q.eq("userId", userId).eq("eventId", eventId).eq("date", date)
-      )
-      .unique();
+    const existing = await findOccurrence(ctx, userId, eventId, date);
 
+    if (status === "skipped" && existing?.todoId) {
+      throw new Error("Remove the catch-up task before skipping this lecture.");
+    }
+
+    // Reopening a lecture whose catch-up task still exists returns it to "todo".
+    const finalStatus =
+      status === "pending" && existing?.todoId ? "todo" : status;
+
+    let occurrenceId: Id<"occurrences">;
     if (existing) {
-      await ctx.db.patch(existing._id, {
-        status,
+      occurrenceId = existing._id;
+      await ctx.db.patch(occurrenceId, {
+        status: finalStatus,
         completedAt: status === "done" ? Date.now() : undefined,
       });
-      return existing._id;
     } else {
-      return await ctx.db.insert("occurrences", {
+      occurrenceId = await ctx.db.insert("occurrences", {
         userId,
         eventId,
         date,
-        status,
+        status: finalStatus,
         completedAt: status === "done" ? Date.now() : undefined,
       });
     }
+
+    if (existing?.todoId) {
+      await setTodoCompleted(ctx, userId, existing.todoId, finalStatus === "done");
+    }
+
+    return { occurrenceId, status: finalStatus };
   },
 });
 
-// Convert a missed occurrence to a todo
+/** Add (or open) the catch-up todo for a lecture occurrence. */
 export const convertToTodo = mutation({
   args: {
     eventId: v.id("timetableEvents"),
     date: v.string(),
     dueDate: v.optional(v.string()),
     highPriority: v.optional(v.boolean()),
+    /** The client's local "today"; keeps past catch-ups due today, not overdue. */
+    today: v.optional(v.string()),
   },
-  handler: async (ctx, { eventId, date, dueDate, highPriority }) => {
+  handler: async (ctx, { eventId, date, dueDate, highPriority, today }) => {
     const userId = await getAuthUserId(ctx);
     if (!userId) throw new Error("Not authenticated");
+    const event = await getOwnedEvent(ctx, userId, eventId);
+    requireDate(date);
+    const localToday = today && isYmd(today) ? today : date;
 
-    const event = await ctx.db.get(eventId);
-    if (!event || event.userId !== userId) throw new Error("Not found");
+    const existing = await findOccurrence(ctx, userId, eventId, date);
 
-    // Upsert the occurrence
-    let occurrenceId;
-    const existing = await ctx.db
-      .query("occurrences")
-      .withIndex("by_user_event_date", (q) =>
-        q.eq("userId", userId).eq("eventId", eventId).eq("date", date)
-      )
-      .unique();
-
-    if (existing) {
-      occurrenceId = existing._id;
-      // If a todo already exists for this occurrence, don't create a duplicate
-      if (existing.todoId) {
-        await ctx.db.patch(occurrenceId, { status: "todo" });
-        return existing.todoId;
+    if (existing?.todoId) {
+      const todo = await ctx.db.get(existing.todoId);
+      if (todo && todo.userId === userId) {
+        await ctx.db.patch(existing._id, { status: "todo", completedAt: undefined });
+        await ctx.db.patch(todo._id, { completed: false, completedAt: undefined });
+        return todo._id;
       }
-    } else {
-      occurrenceId = await ctx.db.insert("occurrences", {
+      // Stale link: fall through and create a fresh todo.
+    }
+
+    const occurrenceId =
+      existing?._id ??
+      (await ctx.db.insert("occurrences", {
         userId,
         eventId,
         date,
         status: "todo",
-      });
-    }
+      }));
 
-    // Auto-assign module from parent event
-    let moduleId = undefined;
-    if (event.moduleId) {
-      moduleId = event.moduleId;
-    }
-
-    // Name after the module + date when possible, else the raw lecture title
-    const eventModule = event.moduleId ? await ctx.db.get(event.moduleId) : null;
-    const title = catchupTitle(eventModule?.name, date, event.title);
-
-    // Create todo — readable date in description
-    const humanDate = new Date(date + "T12:00:00").toLocaleDateString("en-GB", {
-      weekday: "short", day: "numeric", month: "short",
-    });
-    const todoId = await ctx.db.insert("todos", {
+    const todoId = await createCatchupTodo(
+      ctx,
       userId,
-      title,
-      description: `Missed lecture · ${humanDate}${event.description ? `\n${event.description}` : ""}`,
-      dueDate: dueDate ?? date,
-      highPriority: highPriority ?? false,
-      completed: false,
-      sourceOccurrenceId: occurrenceId,
-      category: "lecture_catchup",
-      createdAt: Date.now(),
-      moduleId,
+      event,
+      date,
+      localToday,
+      occurrenceId,
+      { highPriority, dueDate },
+    );
+
+    await ctx.db.patch(occurrenceId, {
+      status: "todo",
+      todoId,
+      completedAt: undefined,
     });
 
-    // Link back
-    await ctx.db.patch(occurrenceId, { status: "todo", todoId });
     return todoId;
   },
 });
 
-// Auto-process missed events: find all past unresolved occurrences and create todos
-export const processMissedEvents = mutation({
-  args: { today: v.string() },
-  handler: async (ctx, { today }) => {
+/**
+ * Remove the catch-up task for a lecture. The lecture becomes "skipped" so the
+ * auto-processor never recreates the task; a done lecture stays done.
+ */
+export const unlinkTodo = mutation({
+  args: {
+    eventId: v.id("timetableEvents"),
+    date: v.string(),
+  },
+  handler: async (ctx, { eventId, date }) => {
     const userId = await getAuthUserId(ctx);
     if (!userId) throw new Error("Not authenticated");
+    await getOwnedEvent(ctx, userId, eventId);
+    requireDate(date);
 
-    // Build ignored-titles set (case-insensitive)
+    const existing = await findOccurrence(ctx, userId, eventId, date);
+    if (!existing) return { deleted: false };
+
+    let deleted = false;
+    if (existing.todoId) {
+      const todo = await ctx.db.get(existing.todoId);
+      if (todo && todo.userId === userId && todo.sourceOccurrenceId === existing._id) {
+        await ctx.db.delete(todo._id);
+        deleted = true;
+      }
+    }
+
+    await ctx.db.patch(existing._id, {
+      status: existing.status === "done" ? "done" : "skipped",
+      todoId: undefined,
+      completedAt: existing.status === "done" ? existing.completedAt : undefined,
+    });
+
+    return { deleted };
+  },
+});
+
+/**
+ * Create catch-up todos for past unresolved occurrences. Runs at most once per
+ * user per day from the client, but is itself idempotent.
+ */
+export const processMissedEvents = mutation({
+  args: {
+    today: v.string(),
+    lookbackDays: v.optional(v.number()),
+  },
+  handler: async (ctx, { today, lookbackDays }) => {
+    const userId = await getAuthUserId(ctx);
+    if (!userId) throw new Error("Not authenticated");
+    requireDate(today);
+    const days = normalizeLookbackDays(lookbackDays);
+
     const ignoredItems = await ctx.db
       .query("ignoredEventTitles")
       .withIndex("by_user", (q) => q.eq("userId", userId))
       .collect();
     const ignoredSet = new Set(ignoredItems.map((i) => i.title.toLowerCase()));
 
-    // Get all timetable events for this user
     const events = await ctx.db
       .query("timetableEvents")
       .withIndex("by_user", (q) => q.eq("userId", userId))
       .collect();
 
-    // For each event, figure out which past dates it should have occurred on
-    // We look back 14 days max to avoid too much processing
-    const createdTodos = [];
+    let created = 0;
 
     for (const event of events) {
-      // Skip ignored events
       if (ignoredSet.has(event.title.toLowerCase())) continue;
 
-      // Resolve module name once per event for predictable catch-up titles
-      const moduleName = event.moduleId
-        ? (await ctx.db.get(event.moduleId))?.name
-        : undefined;
+      const dates = pastOccurrenceDates(event, today, days);
+      if (dates.length === 0) continue;
 
-      if (event.isRecurring && event.dayOfWeek !== undefined) {
-        // Generate dates for the past 14 days where this event should have occurred
-        for (let i = 1; i <= 14; i++) {
-          // Use T12:00:00 to avoid UTC-midnight parsing shifting the date in local time
-          const d = new Date(today + "T12:00:00");
-          d.setDate(d.getDate() - i);
-          const dateStr = d.toISOString().split("T")[0];
-          // Reparse with midday anchor to get correct local day-of-week
-          const localDay = new Date(dateStr + "T12:00:00").getDay();
+      for (const date of dates) {
+        const existing = await findOccurrence(ctx, userId, event._id, date);
+        if (!isCatchupCandidate(existing?.status)) continue;
+        if (existing?.todoId) continue;
 
-          if (
-            localDay === event.dayOfWeek &&
-            event.recurrenceStart !== undefined &&
-            event.recurrenceStart <= dateStr &&
-            (!event.recurrenceEnd || event.recurrenceEnd >= dateStr)
-          ) {
-            // Check if occurrence exists
-            const existing = await ctx.db
-              .query("occurrences")
-              .withIndex("by_user_event_date", (q) =>
-                q
-                  .eq("userId", userId)
-                  .eq("eventId", event._id)
-                  .eq("date", dateStr)
-              )
-              .unique();
-
-            if (!existing) {
-              // Create todo for this missed event (inherit module from parent event)
-              const occId = await ctx.db.insert("occurrences", {
-                userId,
-                eventId: event._id,
-                date: dateStr,
-                status: "todo",
-              });
-              const todoId = await ctx.db.insert("todos", {
-                userId,
-                title: catchupTitle(moduleName, dateStr, event.title),
-                description: event.description,
-                dueDate: today, // Due today (catch up)
-                highPriority: false,
-                completed: false,
-                sourceOccurrenceId: occId,
-                category: "lecture_catchup",
-                createdAt: Date.now(),
-                moduleId: event.moduleId,
-              });
-              await ctx.db.patch(occId, { todoId });
-              createdTodos.push(todoId);
-            } else if (existing.status === "pending") {
-              // Update to todo and create todo entry
-              const humanDate2 = new Date(dateStr + "T12:00:00").toLocaleDateString("en-GB", {
-                weekday: "short", day: "numeric", month: "short",
-              });
-              const todoId = await ctx.db.insert("todos", {
-                userId,
-                title: catchupTitle(moduleName, dateStr, event.title),
-                description: `Missed lecture · ${humanDate2}`,
-                dueDate: today,
-                highPriority: false,
-                completed: false,
-                sourceOccurrenceId: existing._id,
-                category: "lecture_catchup",
-                createdAt: Date.now(),
-                moduleId: event.moduleId,
-              });
-              await ctx.db.patch(existing._id, { status: "todo", todoId });
-              createdTodos.push(todoId);
-            }
-          }
+        // Ignore events that are outside the event's active range (the pure
+        // helper already checks this, but one-off/recurring data can be odd).
+        if (event.isRecurring) {
+          if (event.recurrenceStart && event.recurrenceStart > date) continue;
+          if (event.recurrenceEnd && event.recurrenceEnd < date) continue;
         }
+
+        const occurrenceId =
+          existing?._id ??
+          (await ctx.db.insert("occurrences", {
+            userId,
+            eventId: event._id,
+            date,
+            status: "todo",
+          }));
+
+        const todoId = await createCatchupTodo(
+          ctx,
+          userId,
+          event,
+          date,
+          today,
+          occurrenceId,
+        );
+        await ctx.db.patch(occurrenceId, {
+          status: "todo",
+          todoId,
+          completedAt: undefined,
+        });
+        created++;
       }
     }
 
-    return createdTodos.length;
+    return created;
   },
 });

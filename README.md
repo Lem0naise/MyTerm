@@ -5,21 +5,28 @@ Vite, TypeScript, Convex and Convex Auth.
 
 ## Features
 
-- **Tasks** — projects, sub-tasks, categories, due dates and drag reordering.
-- **Timetable** — import university iCal feeds and generate catch-up tasks for
-  missed lectures.
-- **Pomodoro** — timer and stopwatch with persisted, cross-tab state.
+- **Tasks** — projects with steps, modules, due dates, My Day, snooze, bulk
+  triage and drag reordering.
+- **Timetable** — import or manually add weekly/timetable events, track each
+  day's lectures, and turn missed lectures into catch-up tasks (or skip them).
+- **Focus** — Pomodoro timer and stopwatch with session history, statistics,
+  editable defaults, and persisted cross-tab state.
+- **Anywhere** — guest mode works entirely in the browser; signing in syncs to
+  the cloud and can import existing guest data.
 
-Hosted as static content on GitHub Pages. Guest mode stores everything in the
-browser with no account required.
+Hosted as static content on GitHub Pages.
 
 ## Development
 
 ```bash
 npm install
 npm run dev:all      # convex dev + vite
+npm test             # unit tests
 npm run build        # typecheck + production build
 npm run lint
 ```
+
+After changing `convex/`, push the deployment with `npx convex dev --once` (or
+keep `npm run dev:all` running).
 
 See `AGENTS.md` for the architecture, conventions and verification checklist.

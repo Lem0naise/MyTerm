@@ -44,17 +44,21 @@ export default defineSchema({
     moduleId: v.optional(v.id("modules")),
   })
     .index("by_user", ["userId"])
-    .index("by_feed", ["icalFeedId"]),
+    .index("by_feed", ["icalFeedId"])
+    .index("by_feed_uid", ["icalFeedId", "icalUid"]),
 
   // Per-day occurrence records (created on interaction)
   occurrences: defineTable({
     userId: v.id("users"),
     eventId: v.id("timetableEvents"),
     date: v.string(), // YYYY-MM-DD
+    // pending = unresolved, todo = catch-up task exists, done = attended,
+    // skipped = intentionally not catching up (never auto-regenerated).
     status: v.union(
       v.literal("pending"),
       v.literal("done"),
-      v.literal("todo")
+      v.literal("todo"),
+      v.literal("skipped")
     ),
     completedAt: v.optional(v.number()),
     todoId: v.optional(v.id("todos")),

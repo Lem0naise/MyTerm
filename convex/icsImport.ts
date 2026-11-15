@@ -256,7 +256,7 @@ function parseEvent(props: IcsProperty[], targetTz: string): ParsedEvent | null 
   if (!summary) return null;
 
   const title = decodeIcsText(summary.value || "Untitled");
-  const uid = find("UID")?.value || Math.random().toString(36);
+  const icsUid = find("UID")?.value;
   const descriptionProp = find("DESCRIPTION");
   const locationProp = find("LOCATION");
   const description = descriptionProp
@@ -285,6 +285,10 @@ function parseEvent(props: IcsProperty[], targetTz: string): ParsedEvent | null 
   const startTime = start.time ?? "09:00";
   const endTime = end?.time;
   const startDate = start.date;
+  // Deterministic fallback keeps re-imports stable for calendars without UID.
+  const uid =
+    icsUid ||
+    `${title}|${startDate}|${startTime}|${endTime ?? ""}|${rruleProp?.value ?? ""}`;
 
   if (rruleProp) {
     // Parse RRULE for weekly recurrence

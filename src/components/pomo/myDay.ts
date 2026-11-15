@@ -1,21 +1,11 @@
 import { closestCenter, pointerWithin } from "@dnd-kit/core";
 import type { CollisionDetection } from "@dnd-kit/core";
-import { isSnoozed, type Todo } from "../todos/utils";
+
 
 export interface MyDayTask {
   _id: string;
   title: string;
   moduleName?: string;
-}
-
-/** The tasks committed to today, mirroring the My Day group in TasksPanel. */
-export function selectMyDayTasks(
-  todos: Todo[] | null | undefined,
-  today: string,
-): Todo[] {
-  return (todos ?? [])
-    .filter((t) => !t.completed && t.focusDate === today && !isSnoozed(t, today))
-    .sort((a, b) => (a.focusOrder ?? 0) - (b.focusOrder ?? 0));
 }
 
 /** Map a taskId to the work-slot labels ("W1", "W2") it is assigned to. */

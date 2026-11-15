@@ -1,4 +1,4 @@
-import type { CycleBlock } from "./usePomoData";
+import type { CycleBlock } from "../../lib/pomo";
 
 export interface TimerPhase {
   type: "work" | "break";
@@ -19,7 +19,6 @@ export class PomoTimer {
   topic = "";
   taskName = "";
   taskId?: string;
-  interval: ReturnType<typeof setInterval> | null = null;
   isRunning = false;
   isPaused = false;
   pausedTime: Date | null = null;
@@ -102,15 +101,14 @@ export class PomoTimer {
     this.isRunning = true;
   }
 
-  startBreak(): number {
-    const mins = this.stop();
+  /** Switch to break time. Callers stop/save the work phase first. */
+  startBreak(): void {
     this.subMode = "break";
     this.topic = "Break";
     this.taskName = "";
     this.taskId = undefined;
     this.startTime = new Date();
     this.isRunning = true;
-    return mins;
   }
 
   private reset() {
@@ -121,7 +119,6 @@ export class PomoTimer {
     this.topic = "";
     this.taskName = "";
     this.taskId = undefined;
-    this.interval = null;
     this.isRunning = false;
     this.isPaused = false;
     this.pausedTime = null;
@@ -166,10 +163,6 @@ export class PomoTimer {
 
   stop(): number {
     this.isRunning = false;
-    if (this.interval) {
-      clearInterval(this.interval);
-      this.interval = null;
-    }
     let mins = 0;
     if (this.startTime) {
       const now = Date.now();

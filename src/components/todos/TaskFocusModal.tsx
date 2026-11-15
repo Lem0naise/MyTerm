@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { addDaysLocal } from "../../lib/date";
 import { formatDuration } from "../../lib/duration";
-import type { TaskSpent } from "../pomo/spent";
+import type { TaskSpent } from "../../lib/pomo";
 import {
   CATEGORY_META,
   ESTIMATE_PRESETS,
@@ -12,51 +12,19 @@ import {
   formatShortDate,
   isFocusToday,
   isSnoozed,
-  renderLinkedText,
-  type Todo,
-} from "./utils";
-import { PlayIcon, SunIcon } from "../icons";
-
-function CloseIcon() {
-  return (
-    <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.5}>
-      <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
-    </svg>
-  );
-}
-
-function CheckIcon() {
-  return (
-    <svg className="w-3 h-3 text-white" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={4}>
-      <path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" />
-    </svg>
-  );
-}
-
-function EditIcon() {
-  return (
-    <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.5}>
-      <path strokeLinecap="round" strokeLinejoin="round" d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" />
-    </svg>
-  );
-}
-
-function TrashIcon() {
-  return (
-    <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.5}>
-      <path strokeLinecap="round" strokeLinejoin="round" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
-    </svg>
-  );
-}
-
-function ClockIcon() {
-  return (
-    <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-      <circle cx="12" cy="12" r="9" />
-      <path strokeLinecap="round" strokeLinejoin="round" d="M12 7v5l3 2" />
-    </svg>
-  );
-}
+} from "../../lib/tasks";
+import type { Todo } from "../../lib/types";
+import { Linkify } from "../ui/Linkify";
+import {
+  CheckIcon,
+  ClockIcon,
+  CloseIcon,
+  EditIcon,
+  PlayIcon,
+  RotateIcon,
+  SunIcon,
+  TrashIcon,
+} from "../icons";
 
 const actionClass =
   "flex items-center gap-1.5 px-3 py-2 rounded-xl text-[10px] font-bold uppercase tracking-wider transition-colors";
@@ -343,7 +311,7 @@ export function TaskFocusModal({
             </h3>
             {todo.description ? (
               <div className="whitespace-pre-wrap break-words rounded-xl border border-cream-200 bg-white p-4 text-sm font-medium leading-relaxed text-stone-600">
-                {renderLinkedText(todo.description)}
+                <Linkify text={todo.description} />
               </div>
             ) : (
               <p className="rounded-xl border border-dashed border-cream-200 px-4 py-6 text-center text-xs font-medium text-stone-400">
@@ -385,7 +353,7 @@ export function TaskFocusModal({
                             : "border-stone-300 bg-white"
                         }`}
                       >
-                        {subTask.done && <CheckIcon />}
+                        {subTask.done && <CheckIcon className="h-3 w-3 text-white" />}
                       </span>
                       <span
                         className={`text-sm ${
@@ -525,14 +493,5 @@ export function TaskFocusModal({
         </div>
       </div>
     </div>
-  );
-}
-
-function RotateIcon() {
-  return (
-    <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.5}>
-      <path strokeLinecap="round" strokeLinejoin="round" d="M4 4v6h6M20 20v-6h-6" />
-      <path strokeLinecap="round" strokeLinejoin="round" d="M20 10a8 8 0 00-14.4-4.8M4 14a8 8 0 0014.4 4.8" />
-    </svg>
   );
 }

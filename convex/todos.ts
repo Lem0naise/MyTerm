@@ -4,6 +4,8 @@ import type { Id } from "./_generated/dataModel";
 import { v } from "convex/values";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import { matchModuleByTitle } from "./moduleMatcher";
+import { clearOccurrenceForDeletedTodo } from "./lib/cleanup";
+import { isYmd } from "./lib/dates";
 
 const CATEGORY_VALIDATOR = v.optional(v.union(
   v.literal("lecture_catchup"),
@@ -17,14 +19,8 @@ const SUBTASK_VALIDATOR = v.optional(v.array(v.object({
   done: v.boolean(),
 })));
 
-/** Estimate is stored as whole minutes; null/0/absent all mean "no estimate". */
-function normalizeEstimate(minutes: number | null | undefined): number | undefined {
-  if (minutes === undefined || minutes === null) return undefined;
-  if (!Number.isFinite(minutes) || minutes <= 0) return undefined;
-  return Math.round(minutes);
-}
-
-// Clearable variants for bulk edits: null explicitly removes the field.
+// Clearable variants: null explicitly removes a field. Convex drops undefined
+// arguments on the client, so null is the only way to unset a value.
 const CLEARABLE_STRING = v.optional(v.union(v.string(), v.null()));
 const CLEARABLE_CATEGORY = v.optional(
   v.union(
@@ -34,6 +30,50 @@ const CLEARABLE_CATEGORY = v.optional(
     v.null(),
   ),
 );
+
+/** Estimate is stored as whole minutes; null/0/absent all mean "no estimate". */
+function normalizeEstimate(minutes: number | null | undefined): number | undefined {
+  if (minutes === undefined || minutes === null) return undefined;
+  if (!Number.isFinite(minutes) || minutes <= 0) return undefined;
+  return Math.round(minutes);
+}
+
+function optionalDate(value: string | null, field: string): string | undefined {
+  if (value === null) return undefined;
+  const trimmed = value.trim();
+  if (!trimmed) return undefined;
+  if (!isYmd(trimmed)) throw new Error(`Invalid ${field}`);
+  return trimmed;
+}
+
+function optionalText(value: string | null): string | undefined {
+  if (value === null) return undefined;
+  const trimmed = value.trim();
+  return trimmed || undefined;
+}
+
+function clampProgress(value: number): number {
+  if (!Number.isFinite(value)) return 0;
+  return Math.min(100, Math.max(0, Math.round(value)));
+}
+
+async function assertEventOwned(
+  ctx: MutationCtx,
+  userId: Id<"users">,
+  eventId: Id<"timetableEvents">,
+): Promise<void> {
+  const event = await ctx.db.get(eventId);
+  if (!event || event.userId !== userId) throw new Error("Event not found");
+}
+
+async function assertModuleOwned(
+  ctx: MutationCtx,
+  userId: Id<"users">,
+  moduleId: Id<"modules">,
+): Promise<void> {
+  const module = await ctx.db.get(moduleId);
+  if (!module || module.userId !== userId) throw new Error("Module not found");
+}
 
 /**
  * Keep a lecture's occurrence in step with its catch-up todo, so completing the
@@ -55,6 +95,9 @@ async function syncLinkedOccurrence(
   });
 }
 
+// Keep this order in sync with CATEGORY_ORDER in src/lib/tasks.ts.
+const CATEGORY_ORDER = { project: 0, other: 1, lecture_catchup: 2 } as const;
+
 export const list = query({
   args: { includeCompleted: v.optional(v.boolean()) },
   handler: async (ctx, { includeCompleted }) => {
@@ -72,16 +115,10 @@ export const list = query({
           )
           .collect();
 
-    const filtered = todos;
-
-    // Sort: within each category, manualOrder first, then highPriority, then dueDate, then createdAt
-    const sorted = filtered.sort((a, b) => {
+    const sorted = todos.sort((a, b) => {
       const catA = a.category ?? "other";
       const catB = b.category ?? "other";
-      if (catA !== catB) {
-        const ORDER = { lecture_catchup: 0, project: 1, other: 2 };
-        return ORDER[catA] - ORDER[catB];
-      }
+      if (catA !== catB) return CATEGORY_ORDER[catA] - CATEGORY_ORDER[catB];
       // Within same category: manual order wins
       if (a.manualOrder !== undefined && b.manualOrder !== undefined) {
         return a.manualOrder - b.manualOrder;
@@ -113,9 +150,15 @@ export const list = query({
 
     return sorted.map((todo) => ({
       ...todo,
-      sourceOccurrenceDate: todo.sourceOccurrenceId ? occMap.get(todo.sourceOccurrenceId)?.date as string | undefined : undefined,
-      linkedEventTitle: todo.linkedEventId ? eventMap.get(todo.linkedEventId)?.title as string | undefined : undefined,
-      moduleName: todo.moduleId ? modMap.get(todo.moduleId)?.name as string | undefined : undefined,
+      sourceOccurrenceDate: todo.sourceOccurrenceId
+        ? (occMap.get(todo.sourceOccurrenceId)?.date as string | undefined)
+        : undefined,
+      linkedEventTitle: todo.linkedEventId
+        ? (eventMap.get(todo.linkedEventId)?.title as string | undefined)
+        : undefined,
+      moduleName: todo.moduleId
+        ? (modMap.get(todo.moduleId)?.name as string | undefined)
+        : undefined,
     }));
   },
 });
@@ -140,10 +183,30 @@ export const create = mutation({
   handler: async (ctx, args) => {
     const userId = await getAuthUserId(ctx);
     if (!userId) throw new Error("Not authenticated");
-    // Auto-match module if not explicitly provided
-    const moduleId = args.moduleId ?? await matchModuleByTitle(ctx, userId, args.title);
+
+    const title = args.title.trim();
+    if (!title) throw new Error("Title is required");
+    if (args.linkedEventId) await assertEventOwned(ctx, userId, args.linkedEventId);
+    if (args.moduleId) await assertModuleOwned(ctx, userId, args.moduleId);
+
+    const dueDate = args.dueDate ? optionalDate(args.dueDate, "due date") : undefined;
+    const focusDate = args.focusDate ? optionalDate(args.focusDate, "focus date") : undefined;
+    const snoozedUntil = args.snoozedUntil
+      ? optionalDate(args.snoozedUntil, "snooze date")
+      : undefined;
+
+    const moduleId =
+      args.moduleId ?? (await matchModuleByTitle(ctx, userId, title));
+
     return await ctx.db.insert("todos", {
       ...args,
+      title,
+      description: args.description?.trim() || undefined,
+      dueDate,
+      focusDate,
+      snoozedUntil,
+      manualProgress:
+        args.manualProgress === undefined ? undefined : clampProgress(args.manualProgress),
       estimateMinutes: normalizeEstimate(args.estimateMinutes),
       moduleId,
       userId,
@@ -157,36 +220,81 @@ export const update = mutation({
   args: {
     id: v.id("todos"),
     title: v.optional(v.string()),
-    description: v.optional(v.string()),
-    dueDate: v.optional(v.string()),
+    description: CLEARABLE_STRING,
+    dueDate: CLEARABLE_STRING,
     highPriority: v.optional(v.boolean()),
-    category: CATEGORY_VALIDATOR,
+    category: CLEARABLE_CATEGORY,
     subTasks: SUBTASK_VALIDATOR,
     manualProgress: v.optional(v.number()),
     estimateMinutes: v.optional(v.union(v.number(), v.null())),
-    linkedEventId: v.optional(v.id("timetableEvents")),
-    moduleId: v.optional(v.id("modules")),
-    focusDate: v.optional(v.string()),
+    linkedEventId: v.optional(v.union(v.id("timetableEvents"), v.null())),
+    moduleId: v.optional(v.union(v.id("modules"), v.null())),
+    focusDate: CLEARABLE_STRING,
     focusOrder: v.optional(v.number()),
-    snoozedUntil: v.optional(v.string()),
+    snoozedUntil: CLEARABLE_STRING,
   },
-  handler: async (ctx, { id, estimateMinutes, ...updates }) => {
+  handler: async (ctx, args) => {
     const userId = await getAuthUserId(ctx);
     if (!userId) throw new Error("Not authenticated");
-    const todo = await ctx.db.get(id);
+    const todo = await ctx.db.get(args.id);
     if (!todo || todo.userId !== userId) throw new Error("Not found");
-    // If title changed and no explicit moduleId, re-match
-    if (updates.title && updates.moduleId === undefined) {
-      const newModuleId = await matchModuleByTitle(ctx, userId, updates.title);
-      updates.moduleId = newModuleId;
+
+    const patch: Record<string, unknown> = {};
+
+    if (args.title !== undefined) {
+      const title = args.title.trim();
+      if (!title) throw new Error("Title is required");
+      patch.title = title;
     }
-    const patch: Record<string, unknown> = { ...updates };
-    // `undefined` args are dropped by the client, so clearing must be explicit
-    // (null); omitting the field leaves the existing estimate untouched.
-    if (estimateMinutes !== undefined) {
-      patch.estimateMinutes = normalizeEstimate(estimateMinutes);
+    if (args.description !== undefined) {
+      patch.description = optionalText(args.description);
     }
-    await ctx.db.patch(id, patch);
+    if (args.dueDate !== undefined) {
+      patch.dueDate = optionalDate(args.dueDate, "due date");
+    }
+    if (args.highPriority !== undefined) patch.highPriority = args.highPriority;
+    if (args.category !== undefined) patch.category = args.category ?? undefined;
+    if (args.subTasks !== undefined) patch.subTasks = args.subTasks;
+    if (args.manualProgress !== undefined) {
+      patch.manualProgress = clampProgress(args.manualProgress);
+    }
+    if (args.estimateMinutes !== undefined) {
+      patch.estimateMinutes = normalizeEstimate(args.estimateMinutes);
+    }
+    if (args.focusDate !== undefined) {
+      patch.focusDate = optionalDate(args.focusDate, "focus date");
+    }
+    if (args.focusOrder !== undefined) patch.focusOrder = args.focusOrder;
+    if (args.snoozedUntil !== undefined) {
+      patch.snoozedUntil = optionalDate(args.snoozedUntil, "snooze date");
+    }
+    if (args.linkedEventId !== undefined) {
+      if (args.linkedEventId) {
+        await assertEventOwned(ctx, userId, args.linkedEventId);
+        patch.linkedEventId = args.linkedEventId;
+      } else {
+        patch.linkedEventId = undefined;
+      }
+    }
+    if (args.moduleId !== undefined) {
+      if (args.moduleId) {
+        await assertModuleOwned(ctx, userId, args.moduleId);
+        patch.moduleId = args.moduleId;
+      } else {
+        patch.moduleId = undefined;
+      }
+    } else if (args.title !== undefined) {
+      // Title changed without an explicit module choice: re-match, but never
+      // silently clear a module the user had picked.
+      const matched = await matchModuleByTitle(
+        ctx,
+        userId,
+        args.title.trim(),
+      );
+      if (matched) patch.moduleId = matched;
+    }
+
+    if (Object.keys(patch).length > 0) await ctx.db.patch(args.id, patch);
   },
 });
 
@@ -212,6 +320,7 @@ export const remove = mutation({
     if (!userId) throw new Error("Not authenticated");
     const todo = await ctx.db.get(id);
     if (!todo || todo.userId !== userId) throw new Error("Not found");
+    await clearOccurrenceForDeletedTodo(ctx, todo);
     await ctx.db.delete(id);
   },
 });
@@ -222,7 +331,7 @@ export const updateSubTasks = mutation({
     id: v.id("todos"),
     subTasks: v.array(v.object({ id: v.string(), title: v.string(), done: v.boolean() })),
   },
-  handler: async (ctx, { id, subTasks }) => {
+  handler: async (ctx, { id, subTasks },) => {
     const userId = await getAuthUserId(ctx);
     if (!userId) throw new Error("Not authenticated");
     const todo = await ctx.db.get(id);
@@ -245,7 +354,7 @@ export const updateProgress = mutation({
     if (!userId) throw new Error("Not authenticated");
     const todo = await ctx.db.get(id);
     if (!todo || todo.userId !== userId) throw new Error("Not found");
-    await ctx.db.patch(id, { manualProgress });
+    await ctx.db.patch(id, { manualProgress: clampProgress(manualProgress) });
   },
 });
 
@@ -267,21 +376,6 @@ export const setEstimate = mutation({
   },
 });
 
-/** Link (or unlink) a todo to a specific timetable event */
-export const linkToEvent = mutation({
-  args: {
-    id: v.id("todos"),
-    linkedEventId: v.optional(v.id("timetableEvents")),
-  },
-  handler: async (ctx, { id, linkedEventId }) => {
-    const userId = await getAuthUserId(ctx);
-    if (!userId) throw new Error("Not authenticated");
-    const todo = await ctx.db.get(id);
-    if (!todo || todo.userId !== userId) throw new Error("Not found");
-    await ctx.db.patch(id, { linkedEventId });
-  },
-});
-
 /** Batch-update manualOrder for drag-to-reorder */
 export const reorder = mutation({
   args: {
@@ -293,7 +387,7 @@ export const reorder = mutation({
     for (const { id, manualOrder } of updates) {
       const todo = await ctx.db.get(id);
       if (!todo || todo.userId !== userId) continue;
-      await ctx.db.patch(id, { manualOrder });
+      await ctx.db.patch(id, { manualOrder: Math.round(manualOrder) });
     }
   },
 });
@@ -306,9 +400,10 @@ export const setFocus = mutation({
     if (!userId) throw new Error("Not authenticated");
     const todo = await ctx.db.get(id);
     if (!todo || todo.userId !== userId) throw new Error("Not found");
+    const normalized = focusDate ? optionalDate(focusDate, "focus date") : undefined;
     await ctx.db.patch(id, {
-      focusDate,
-      focusOrder: focusDate ? Date.now() : undefined,
+      focusDate: normalized,
+      focusOrder: normalized ? Date.now() : undefined,
     });
   },
 });
@@ -324,7 +419,7 @@ export const reorderFocus = mutation({
     for (const { id, focusOrder } of updates) {
       const todo = await ctx.db.get(id);
       if (!todo || todo.userId !== userId) continue;
-      await ctx.db.patch(id, { focusOrder });
+      await ctx.db.patch(id, { focusOrder: Math.round(focusOrder) });
     }
   },
 });
@@ -337,7 +432,9 @@ export const snooze = mutation({
     if (!userId) throw new Error("Not authenticated");
     const todo = await ctx.db.get(id);
     if (!todo || todo.userId !== userId) throw new Error("Not found");
-    await ctx.db.patch(id, { snoozedUntil: until });
+    await ctx.db.patch(id, {
+      snoozedUntil: until ? optionalDate(until, "snooze date") : undefined,
+    });
   },
 });
 
@@ -362,12 +459,14 @@ export const bulkUpdate = mutation({
       const todo = await ctx.db.get(u.id);
       if (!todo || todo.userId !== userId) continue;
       const patch: Record<string, unknown> = {};
-      if (u.dueDate !== undefined) patch.dueDate = u.dueDate ?? undefined;
+      if (u.dueDate !== undefined) patch.dueDate = optionalDate(u.dueDate, "due date");
       if (u.highPriority !== undefined) patch.highPriority = u.highPriority;
       if (u.category !== undefined) patch.category = u.category ?? undefined;
-      if (u.snoozedUntil !== undefined) patch.snoozedUntil = u.snoozedUntil ?? undefined;
+      if (u.snoozedUntil !== undefined) {
+        patch.snoozedUntil = optionalDate(u.snoozedUntil, "snooze date");
+      }
       if (u.focusDate !== undefined) {
-        patch.focusDate = u.focusDate ?? undefined;
+        patch.focusDate = optionalDate(u.focusDate, "focus date");
         if (u.focusDate === null) patch.focusOrder = undefined;
       }
       if (Object.keys(patch).length > 0) await ctx.db.patch(u.id, patch);
@@ -384,7 +483,77 @@ export const bulkRemove = mutation({
     for (const id of ids) {
       const todo = await ctx.db.get(id);
       if (!todo || todo.userId !== userId) continue;
+      await clearOccurrenceForDeletedTodo(ctx, todo);
       await ctx.db.delete(id);
     }
+  },
+});
+
+/**
+ * Bulk create tasks from a browser-side guest backup. Used once when a guest
+ * signs in; the whole batch is atomic.
+ */
+export const importMany = mutation({
+  args: {
+    items: v.array(
+      v.object({
+        title: v.string(),
+        description: v.optional(v.string()),
+        dueDate: v.optional(v.string()),
+        highPriority: v.optional(v.boolean()),
+        category: CATEGORY_VALIDATOR,
+        subTasks: SUBTASK_VALIDATOR,
+        manualProgress: v.optional(v.number()),
+        estimateMinutes: v.optional(v.number()),
+        focusDate: v.optional(v.string()),
+        focusOrder: v.optional(v.number()),
+        snoozedUntil: v.optional(v.string()),
+        completed: v.optional(v.boolean()),
+        completedAt: v.optional(v.number()),
+        createdAt: v.optional(v.number()),
+      }),
+    ),
+  },
+  handler: async (ctx, { items }) => {
+    const userId = await getAuthUserId(ctx);
+    if (!userId) throw new Error("Not authenticated");
+    if (items.length > 500) throw new Error("Too many tasks to import");
+
+    let imported = 0;
+    for (const item of items) {
+      const title = item.title.trim();
+      if (!title) continue;
+      const completed = item.completed ?? false;
+      const moduleId = await matchModuleByTitle(ctx, userId, title);
+      await ctx.db.insert("todos", {
+        userId,
+        title,
+        description: item.description?.trim() || undefined,
+        dueDate: item.dueDate ? optionalDate(item.dueDate, "due date") : undefined,
+        highPriority: item.highPriority ?? false,
+        completed,
+        completedAt: completed
+          ? (item.completedAt ?? Date.now())
+          : undefined,
+        createdAt: item.createdAt ?? Date.now(),
+        category: item.category ?? "other",
+        subTasks: item.subTasks,
+        manualProgress:
+          item.manualProgress === undefined
+            ? undefined
+            : clampProgress(item.manualProgress),
+        estimateMinutes: normalizeEstimate(item.estimateMinutes),
+        focusDate: item.focusDate
+          ? optionalDate(item.focusDate, "focus date")
+          : undefined,
+        focusOrder: item.focusOrder,
+        snoozedUntil: item.snoozedUntil
+          ? optionalDate(item.snoozedUntil, "snooze date")
+          : undefined,
+        moduleId,
+      });
+      imported++;
+    }
+    return imported;
   },
 });
