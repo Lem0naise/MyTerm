@@ -15,8 +15,8 @@ import { useGuestTodos } from "./guestTodos";
 import { errorMessage, useToast } from "./toastContext";
 
 export interface TodoActions {
-  create: (input: TodoInput) => Promise<void>;
-  update: (id: string, patch: TodoPatch) => Promise<void>;
+  create: (input: TodoInput) => Promise<boolean>;
+  update: (id: string, patch: TodoPatch) => Promise<boolean>;
   complete: (id: string, completed: boolean) => Promise<void>;
   remove: (id: string) => Promise<void>;
   reorder: (updates: { id: string; manualOrder: number }[]) => Promise<void>;
@@ -39,7 +39,7 @@ export function useTodos(options: { includeCompleted?: boolean } = {}) {
   const includeCompleted = options.includeCompleted ?? true;
   const { isGuest } = useGuest();
   const guest = useGuestTodos(isGuest);
-  const live = useQuery(api.todos.list, { includeCompleted });
+  const live = useQuery(api.todos.list, isGuest ? "skip" : { includeCompleted });
   const cached = useLocalCache<Todo[]>(
     includeCompleted ? "todos:all" : "todos:pending",
     live as Todo[] | null | undefined,
@@ -61,11 +61,13 @@ export function useTodos(options: { includeCompleted?: boolean } = {}) {
   const bulkRemoveMutation = useMutation(api.todos.bulkRemove);
 
   const run = useCallback(
-    async (action: () => Promise<unknown>, fallback: string) => {
+    async (action: () => Promise<unknown>, fallback: string): Promise<boolean> => {
       try {
         await action();
+        return true;
       } catch (error) {
         push(errorMessage(error, fallback), "error");
+        return false;
       }
     },
     [push],
@@ -73,8 +75,8 @@ export function useTodos(options: { includeCompleted?: boolean } = {}) {
 
   const actions = useMemo<TodoActions>(
     () => ({
-      create: async (input) => {
-        await run(async () => {
+      create: async (input) =>
+        run(async () => {
           if (isGuest) {
             guest.actions.create(input);
           } else {
@@ -88,10 +90,9 @@ export function useTodos(options: { includeCompleted?: boolean } = {}) {
               moduleId: input.moduleId as Id<"modules"> | undefined,
             });
           }
-        }, "Couldn't create the task");
-      },
-      update: async (id, patch) => {
-        await run(async () => {
+        }, "Couldn't create the task"),
+      update: async (id, patch) =>
+        run(async () => {
           if (isGuest) guest.actions.update(id, patch);
           else {
             await updateMutation({
@@ -109,8 +110,7 @@ export function useTodos(options: { includeCompleted?: boolean } = {}) {
                   : (patch.moduleId as Id<"modules"> | undefined),
             });
           }
-        }, "Couldn't save the task");
-      },
+        }, "Couldn't save the task"),
       complete: async (id, completed) => {
         await run(async () => {
           if (isGuest) guest.actions.complete(id, completed);

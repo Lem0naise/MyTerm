@@ -5,39 +5,70 @@ import { api } from "../convex/_generated/api";
 import { Auth } from "./components/Auth";
 import { BrandMark } from "./components/Brand";
 import { ErrorBoundary } from "./components/ErrorBoundary";
-import { Nav } from "./components/Nav";
+import { Nav, type Tab } from "./components/Nav";
+import { getTabDocumentTitle } from "./lib/tabs";
 import { GlobalHotkeys } from "./components/GlobalHotkeys";
 import { APP_NAME } from "./lib/brand";
-import { CombinedView } from "./components/home/CombinedView";
+
+const loadCombinedView = () => import("./components/home/CombinedView");
+const loadTodayView = () => import("./components/schedule/TodayView");
+const loadTodosView = () => import("./components/todos/TodosView");
+const loadPomoView = () => import("./components/pomo/PomoView");
+const loadSettingsView = () => import("./components/SettingsView");
+
+const TAB_PREFETCH: Record<Tab, () => Promise<unknown>> = {
+  combined: loadCombinedView,
+  today: loadTodayView,
+  todos: loadTodosView,
+  focus: loadPomoView,
+  settings: loadSettingsView,
+};
+
+const CombinedView = lazy(() =>
+  loadCombinedView().then((module) => ({
+    default: module.CombinedView,
+  })),
+);
 const TodayView = lazy(() =>
-  import("./components/schedule/TodayView").then((module) => ({
+  loadTodayView().then((module) => ({
     default: module.TodayView,
   })),
 );
 const TodosView = lazy(() =>
-  import("./components/todos/TodosView").then((module) => ({
+  loadTodosView().then((module) => ({
     default: module.TodosView,
   })),
 );
 const PomoView = lazy(() =>
-  import("./components/pomo/PomoView").then((module) => ({
+  loadPomoView().then((module) => ({
     default: module.PomoView,
   })),
 );
 const SettingsView = lazy(() =>
-  import("./components/SettingsView").then((module) => ({
+  loadSettingsView().then((module) => ({
     default: module.SettingsView,
   })),
 );
 import { FloatingPomo } from "./components/pomo/FloatingPomo";
 import { SplashScreen } from "./components/pomo/SplashScreen";
-import { getTimerInstance, stopTimer, persist, restoreTimer, clearTimer, subscribeToTimerChanges } from "./components/pomo/timerState";
+import {
+  getTimerInstance,
+  stopTimer,
+  persist,
+  restoreTimer,
+  clearTimer,
+  subscribeToTimerChanges,
+  notifyTimerChange,
+  useTimerTick,
+} from "./components/pomo/timerState";
 import { startPomoForTask, type StartableTask } from "./components/pomo/startForTask";
 import { initTimerLeadership, isTimerOwner } from "./components/pomo/timerLeader";
-import { usePomoSessions } from "./data/usePomoSessions";
+import { notifyPhaseComplete } from "./components/pomo/notifications";
+import { useAddPomoSession } from "./data/usePomoSessions";
 import { useTodos } from "./data/useTodos";
 import { usePreferences } from "./data/preferencesStore";
-import { getTodayLocal } from "./lib/date";
+import { formatLocalYmd } from "./lib/date";
+import { formatClock } from "./lib/duration";
 import { useHashTab } from "./hooks/useHashTab";
 import { useTodayLocal } from "./hooks/useTodayLocal";
 import { GuestContext } from "./hooks/useGuestMode";
@@ -47,6 +78,75 @@ import { useToast } from "./data/toastContext";
 import { ConfirmProvider } from "./components/ui/confirm";
 import { TaskModalsProvider } from "./components/tasks/TaskModals";
 import { GuestImportPrompt } from "./components/settings/GuestImportPrompt";
+
+const GUEST_ACTIVE_KEY = "unitrack:guest:active";
+
+function readGuestActive(): boolean {
+  try {
+    return localStorage.getItem(GUEST_ACTIVE_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+function writeGuestActive(active: boolean): void {
+  try {
+    if (active) localStorage.setItem(GUEST_ACTIVE_KEY, "1");
+    else localStorage.removeItem(GUEST_ACTIVE_KEY);
+  } catch {
+    // Ignore storage failures.
+  }
+}
+
+function TimerOverlays({
+  activeTab,
+  onNavigateFocus,
+  onSplashSkip,
+}: {
+  activeTab: Tab;
+  onNavigateFocus: () => void;
+  onSplashSkip: () => void;
+}) {
+  useTimerTick();
+  const timer = getTimerInstance();
+  const showFloating = activeTab !== "focus" && Boolean(timer?.isRunning);
+
+  // Keep the browser tab title updated with the live countdown/stopwatch while
+  // active, and restore the tab title when stopped.
+  useEffect(() => {
+    if (!timer || (!timer.isRunning && !timer.isInSplash())) {
+      document.title = getTabDocumentTitle(activeTab);
+      return;
+    }
+    if (timer.isInSplash()) {
+      const label = timer.splashLabel === "BREAK TIME" ? "Break time!" : "Back to work!";
+      document.title = `${label} · ${APP_NAME}`;
+      return;
+    }
+    if (timer.isPaused) {
+      document.title = `Paused · ${APP_NAME}`;
+      return;
+    }
+    const seconds =
+      timer.mode === "stopwatch" ? timer.getElapsedSeconds() : timer.getTimeLeft();
+    const phaseLabel =
+      timer.mode === "stopwatch"
+        ? timer.topic || "Focus"
+        : timer.phase?.type === "break"
+          ? "Break"
+          : timer.topic || "Focus";
+    document.title = `${formatClock(seconds)} · ${phaseLabel} · ${APP_NAME}`;
+  });
+
+  return (
+    <>
+      {showFloating && timer && (
+        <FloatingPomo timer={timer} onNavigate={onNavigateFocus} />
+      )}
+      {timer?.isInSplash() && <SplashScreen onSkip={onSplashSkip} />}
+    </>
+  );
+}
 
 function MainApp({ isGuest, onNavigateToAuth }: { isGuest: boolean; onNavigateToAuth: () => void }) {
   return (
@@ -65,7 +165,6 @@ function MainAppBody({
 }) {
   const [activeTab, setActiveTab] = useHashTab();
   const { signOut } = useAuthActions();
-  const [pomoTick, setPomoTick] = useState(0);
   const [guestBannerDismissed, setGuestBannerDismissed] = useState(false);
   const [pomoImmersive, setPomoImmersive] = useState(false);
   const handlePomoImmersive = useCallback((value: boolean) => {
@@ -85,19 +184,20 @@ function MainAppBody({
   const todoBadge =
     todoData.todos?.filter((todo) => !todo.completed).length ?? 0;
 
-  const viewer = useQuery(api.users.viewer);
+  const viewer = useQuery(api.users.viewer, isGuest ? "skip" : {});
   const viewerId = viewer?.id;
 
-  const { addSession } = usePomoSessions();
+  const addSession = useAddPomoSession();
 
   // Restore persisted timer on mount
   useEffect(() => {
     restoreTimer();
   }, []);
 
-  // Elect a single owner tab to drive automatic completion / session saves
+  // Elect a single owner tab to drive automatic completion / session saves,
+  // releasing the lock on unmount/sign-out so other tabs are never starved.
   useEffect(() => {
-    initTimerLeadership(() => setPomoTick((t) => t + 1));
+    return initTimerLeadership(() => notifyTimerChange());
   }, []);
 
   // Keep in sync with timer changes made in other tabs
@@ -108,7 +208,6 @@ function MainAppBody({
       } else {
         restoreTimer();
       }
-      setPomoTick((t) => t + 1);
     });
   }, []);
 
@@ -147,6 +246,9 @@ function MainAppBody({
   }, [processMissed, isGuest, viewerId, autoCatchup, lookbackDays, push, today]);
 
   const handleSignOut = async () => {
+    // Stop any running timer so a different account cannot inherit it.
+    clearTimer();
+    writeGuestActive(false);
     // Drop cached account data so a different account can't briefly see it.
     try {
       for (const key of Object.keys(localStorage)) {
@@ -162,20 +264,28 @@ function MainAppBody({
     } catch {
       // Storage may be unavailable.
     }
-    await signOut();
-  };
-
-  const handleStartPomo = (task: StartableTask) => {
-    // Don't clobber an in-progress cycle — just surface it.
-    const timer = getTimerInstance();
-    if (!timer?.isRunning && !timer?.isInSplash()) {
-      startPomoForTask(task);
+    try {
+      await signOut();
+    } catch (err) {
+      console.warn("Sign out failed:", err);
+      push("Couldn't sign out cleanly — please refresh.", "error");
     }
-    setActiveTab("focus");
-    setPomoTick((t) => t + 1);
   };
 
-  const handleSplashSkip = () => {
+  const handleStartPomo = useCallback(
+    (task: StartableTask) => {
+      // Don't clobber an in-progress cycle — just surface it.
+      const timer = getTimerInstance();
+      if (!timer?.isRunning && !timer?.isInSplash()) {
+        startPomoForTask(task);
+      }
+      setActiveTab("focus");
+      notifyTimerChange();
+    },
+    [setActiveTab],
+  );
+
+  const handleSplashSkip = useCallback(() => {
     const active = getTimerInstance();
     // Any tab may dismiss the splash (the work session was saved when the phase
     // completed), but only once: a second click or a synced tab must not skip
@@ -186,25 +296,35 @@ function MainAppBody({
     } else {
       stopTimer();
     }
-    setPomoTick((t) => t + 1);
-  };
+  }, []);
 
-  // Pomo timer interval
+  const handlePrefetchTab = useCallback((tab: Tab) => {
+    void TAB_PREFETCH[tab]();
+  }, []);
+
+  // Pomo timer heartbeat — runs in a Dedicated Web Worker to resist background
+  // tab throttling, with a main-thread fallback and visibilitychange resync.
   const tickRef = useRef<ReturnType<typeof setInterval> | null>(null);
   useEffect(() => {
-    tickRef.current = setInterval(() => {
+    const runTick = () => {
       const timer = getTimerInstance();
-      if (!timer || !timer.isRunning) return;
+      if (!timer || !timer.isRunning || timer.isPaused) return;
 
       // Only the owner tab performs automatic completion + session saves, so
       // two tabs sharing the same timer can't double-save.
       if (isTimerOwner() && timer.isComplete()) {
-        if (timer.phase?.type === "work") {
-          const d = new Date();
+        const finishedWork = timer.phase?.type === "work";
+        if (finishedWork) {
+          // Use the scheduled end time (clamped to now) so waking from sleep
+          // logs the session on the day/time it actually finished.
+          const completedAt =
+            timer.endTime && timer.endTime.getTime() <= Date.now()
+              ? timer.endTime
+              : new Date();
           const topic = timer.topic || timer.taskName || "Work";
-          addSession(
-            getTodayLocal(),
-            d.toTimeString().split(" ")[0],
+          void addSession(
+            formatLocalYmd(completedAt),
+            completedAt.toTimeString().split(" ")[0],
             timer.duration,
             topic,
             { taskId: timer.phase?.taskId, taskName: timer.taskName },
@@ -212,31 +332,63 @@ function MainAppBody({
           timer.addWorkMinutes(timer.duration);
         }
         timer.enterSplash();
+        notifyPhaseComplete(
+          finishedWork ? "Focus session complete" : "Break finished",
+          finishedWork ? "Time to take a break." : "Ready for your next work block.",
+        );
         // Persist the splash so other tabs (and a reload) stay in sync
         persist();
+        return;
       }
 
-      setPomoTick((t) => t + 1);
-    }, 200);
+      notifyTimerChange();
+    };
+
+    let worker: Worker | null = null;
+    try {
+      worker = new Worker(
+        new URL("./components/pomo/timerTick.worker.ts", import.meta.url),
+        { type: "module" },
+      );
+      worker.onmessage = runTick;
+      worker.postMessage({ command: "start", intervalMs: 250 });
+    } catch {
+      tickRef.current = setInterval(runTick, 250);
+    }
+
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") {
+        runTick();
+        notifyTimerChange();
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+
     return () => {
-      if (tickRef.current) clearInterval(tickRef.current);
+      document.removeEventListener("visibilitychange", onVisibility);
+      if (worker) {
+        worker.postMessage({ command: "stop" });
+        worker.terminate();
+      }
+      if (tickRef.current) {
+        clearInterval(tickRef.current);
+        tickRef.current = null;
+      }
     };
   }, [addSession]);
-
-  const timer = getTimerInstance();
-  const showFloating = activeTab !== "focus" && timer?.isRunning;
 
   return (
     <TaskModalsProvider onStartPomo={handleStartPomo}>
       <GlobalHotkeys onTab={setActiveTab} />
       <GuestImportPrompt />
-      <div className="h-screen flex flex-col bg-cream">
+      <div className="h-dvh flex flex-col bg-cream">
         <Nav
-        activeTab={activeTab}
-        onTabChange={setActiveTab}
-        todoBadge={todoBadge}
-        hideBottomNav={hideBottomNav}
-      />
+          activeTab={activeTab}
+          onTabChange={setActiveTab}
+          onPrefetchTab={handlePrefetchTab}
+          todoBadge={todoBadge}
+          hideBottomNav={hideBottomNav}
+        />
 
       {isGuest && !guestBannerDismissed && (
         <div className="sm:pl-14 flex items-center justify-between px-4 py-2 bg-rose-50 border-b border-rose-100 text-xs font-bold text-rose-500 flex-shrink-0">
@@ -245,10 +397,19 @@ function MainAppBody({
             <span className="hidden sm:inline"> Sign in to sync and import your timetable.</span>
           </span>
           <div className="flex items-center gap-2">
-            <button onClick={onNavigateToAuth} className="px-2 py-1 bg-rose-400 text-white rounded-lg text-[10px] hover:bg-rose-500">
+            <button
+              type="button"
+              onClick={onNavigateToAuth}
+              className="px-2 py-1 bg-rose-400 text-white rounded-lg text-[10px] hover:bg-rose-500"
+            >
               Sign in
             </button>
-            <button onClick={() => setGuestBannerDismissed(true)} className="text-rose-300 hover:text-rose-400 text-lg leading-none">
+            <button
+              type="button"
+              aria-label="Dismiss guest mode banner"
+              onClick={() => setGuestBannerDismissed(true)}
+              className="text-rose-300 hover:text-rose-400 text-lg leading-none"
+            >
               ×
             </button>
           </div>
@@ -256,6 +417,7 @@ function MainAppBody({
       )}
 
       <div
+        id="app-scroll-container"
         className={`flex-1 min-h-0 overflow-y-auto sm:pl-14 relative ${
           hideBottomNav ? "" : "pb-20 sm:pb-0"
         }`}
@@ -279,7 +441,6 @@ function MainAppBody({
         )}
         {activeTab === "focus" && (
           <PomoView
-            pomoTick={pomoTick}
             onGoToTodos={() => setActiveTab("todos")}
             onImmersiveChange={handlePomoImmersive}
           />
@@ -289,16 +450,13 @@ function MainAppBody({
         )}
 
         </Suspense>
-        {showFloating && (
-          <FloatingPomo
-            timer={timer!}
-            tick={pomoTick}
-            onNavigate={() => setActiveTab("focus")}
-          />
-        )}
       </div>
 
-      {timer?.isInSplash() && <SplashScreen onSkip={handleSplashSkip} />}
+      <TimerOverlays
+        activeTab={activeTab}
+        onNavigateFocus={() => setActiveTab("focus")}
+        onSplashSkip={handleSplashSkip}
+      />
     </div>
     </TaskModalsProvider>
   );
@@ -306,7 +464,13 @@ function MainAppBody({
 
 function AppRoot() {
   const { isAuthenticated, isLoading } = useConvexAuth();
-  const [isGuest, setIsGuest] = useState(false);
+  const [isGuest, setIsGuest] = useState<boolean>(readGuestActive);
+
+  useEffect(() => {
+    if (isAuthenticated && isGuest) {
+      writeGuestActive(false);
+    }
+  }, [isAuthenticated, isGuest]);
 
   useEffect(() => {
     if (!isAuthenticated && !isGuest) {
@@ -314,7 +478,17 @@ function AppRoot() {
     }
   }, [isAuthenticated, isGuest]);
 
-  if (isLoading) {
+  const enterGuest = useCallback(() => {
+    writeGuestActive(true);
+    setIsGuest(true);
+  }, []);
+
+  const exitGuest = useCallback(() => {
+    writeGuestActive(false);
+    setIsGuest(false);
+  }, []);
+
+  if (isLoading && !isGuest) {
     return (
       <div
         role="status"
@@ -328,10 +502,10 @@ function AppRoot() {
   }
 
   if (!isAuthenticated && !isGuest) {
-    return <Auth onContinueAsGuest={() => setIsGuest(true)} />;
+    return <Auth onContinueAsGuest={enterGuest} />;
   }
 
-  return <MainApp isGuest={isGuest} onNavigateToAuth={() => setIsGuest(false)} />;
+  return <MainApp isGuest={isGuest && !isAuthenticated} onNavigateToAuth={exitGuest} />;
 }
 
 export function App() {

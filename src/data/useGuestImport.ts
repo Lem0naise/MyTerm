@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useMutation, useQuery } from "convex/react";
 import { api } from "../../convex/_generated/api";
 import type { Id } from "../../convex/_generated/dataModel";
@@ -38,7 +38,7 @@ function writeFlag(key: string): void {
  */
 export function useGuestImport() {
   const { isGuest } = useGuest();
-  const viewer = useQuery(api.users.viewer);
+  const viewer = useQuery(api.users.viewer, isGuest ? "skip" : {});
   const userId = viewer?.id;
   const guestTodos = useStoreValue(guestTodoStore);
   const guestSessions = useStoreValue(guestPomoStore);
@@ -54,6 +54,7 @@ export function useGuestImport() {
     userId ? readFlag(importedKey(userId)) : false,
   );
   const [busy, setBusy] = useState(false);
+  const busyRef = useRef(false);
 
   useEffect(() => {
     if (!userId) {
@@ -78,7 +79,7 @@ export function useGuestImport() {
     (counts.todos > 0 || counts.sessions > 0);
 
   const importAll = useCallback(async () => {
-    if (!userId || busy) return;
+    if (!userId || busyRef.current) return;
     if (counts.todos === 0 && counts.sessions === 0) return;
     // Read the flag fresh: the prompt and Settings→Data each hold a hook
     // instance, and another tab may already have imported this browser.
@@ -87,6 +88,7 @@ export function useGuestImport() {
       setDismissed(true);
       return;
     }
+    busyRef.current = true;
     setBusy(true);
     try {
       let importedTodos = 0;
@@ -147,11 +149,11 @@ export function useGuestImport() {
     } catch (error) {
       push(errorMessage(error, "Couldn't import guest data"), "error");
     } finally {
+      busyRef.current = false;
       setBusy(false);
     }
   }, [
     userId,
-    busy,
     counts.todos,
     counts.sessions,
     guestTodos,

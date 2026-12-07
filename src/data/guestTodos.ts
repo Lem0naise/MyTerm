@@ -40,12 +40,21 @@ export function newGuestId(): string {
   return `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
 }
 
+function normalizeEstimateMinutes(value: number | null | undefined): number | undefined {
+  if (value === null || value === undefined || !Number.isFinite(value)) return undefined;
+  const rounded = Math.round(value);
+  return rounded > 0 ? rounded : undefined;
+}
+
 /** Pure patch application, shared by the hook and tests. */
 export function applyTodoPatch(todo: Todo, patch: TodoPatch): Todo {
   const next: Todo = { ...todo };
-  if (patch.title !== undefined) next.title = patch.title;
+  if (patch.title !== undefined) {
+    const trimmed = patch.title.trim();
+    if (trimmed) next.title = trimmed;
+  }
   if (patch.description !== undefined) {
-    next.description = patch.description ?? undefined;
+    next.description = patch.description?.trim() || undefined;
   }
   if (patch.dueDate !== undefined) next.dueDate = patch.dueDate ?? undefined;
   if (patch.highPriority !== undefined) next.highPriority = patch.highPriority;
@@ -55,7 +64,7 @@ export function applyTodoPatch(todo: Todo, patch: TodoPatch): Todo {
     next.manualProgress = Math.min(100, Math.max(0, Math.round(patch.manualProgress)));
   }
   if (patch.estimateMinutes !== undefined) {
-    next.estimateMinutes = patch.estimateMinutes ?? undefined;
+    next.estimateMinutes = normalizeEstimateMinutes(patch.estimateMinutes);
   }
   if (patch.linkedEventId !== undefined) {
     next.linkedEventId = patch.linkedEventId ?? undefined;
@@ -67,6 +76,10 @@ export function applyTodoPatch(todo: Todo, patch: TodoPatch): Todo {
   }
   if (patch.snoozedUntil !== undefined) {
     next.snoozedUntil = patch.snoozedUntil ?? undefined;
+    if (patch.snoozedUntil) {
+      next.focusDate = undefined;
+      next.focusOrder = undefined;
+    }
   }
   return next;
 }
@@ -109,11 +122,13 @@ export function useGuestTodos(active: boolean) {
 
   const create = useCallback(
     (input: TodoInput): string => {
+      const title = input.title.trim();
+      if (!title) throw new Error("Title is required");
       const createdAt = Date.now();
       const id = newGuestId();
       const todo: Todo = {
         _id: id,
-        title: input.title.trim(),
+        title,
         description: input.description?.trim() || undefined,
         dueDate: input.dueDate,
         highPriority: input.highPriority ?? false,
@@ -122,7 +137,7 @@ export function useGuestTodos(active: boolean) {
         category: input.category,
         subTasks: input.subTasks,
         manualProgress: input.manualProgress,
-        estimateMinutes: input.estimateMinutes,
+        estimateMinutes: normalizeEstimateMinutes(input.estimateMinutes),
         linkedEventId: input.linkedEventId,
         moduleId: input.moduleId,
         focusDate: input.focusDate,
@@ -231,7 +246,13 @@ export function useGuestTodos(active: boolean) {
   const snooze = useCallback((id: string, until?: string) => {
     guestTodoStore.set((prev) =>
       prev.map((todo) =>
-        todo._id === id ? { ...todo, snoozedUntil: until } : todo,
+        todo._id === id
+          ? {
+              ...todo,
+              snoozedUntil: until,
+              ...(until ? { focusDate: undefined, focusOrder: undefined } : {}),
+            }
+          : todo,
       ),
     );
   }, []);

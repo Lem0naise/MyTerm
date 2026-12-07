@@ -1,5 +1,3 @@
-@import url('https://fonts.googleapis.com/css2?family=Caveat:wght@400;500;600;700&family=DynaPuff:wght@400;500;600;700&display=swap');
-
 @import "tailwindcss";
 
 @theme {
@@ -104,5 +102,8 @@ body {
 
 @media (prefers-reduced-motion: reduce) {
   .focus-modal-in,
-  .focus-modal-backdrop { animation: none; }
+  .focus-modal-backdrop,
+  .task-pop,
+  .task-complete-flash,
+  .toast-enter { animation: none; }
 }

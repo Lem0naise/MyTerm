@@ -54,11 +54,14 @@ export function useGuestPomoSessions(active: boolean) {
       topic: string,
       task?: SessionTaskRef,
     ) => {
+      const safeMinutes = Number.isFinite(minutes)
+        ? Math.min(1440, Math.max(1, Math.round(minutes)))
+        : 1;
       const session: PomoSession = {
         _id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
         date,
-        time: time || sessionTime(),
-        minutes: Math.max(1, Math.round(minutes)),
+        time: (time || sessionTime()).slice(0, 5),
+        minutes: safeMinutes,
         topic: topic.trim() || "Work",
         taskId: task?.taskId,
         taskName: task?.taskName,
