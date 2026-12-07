@@ -107,6 +107,221 @@ async function setTodoCompleted(
   });
 }
 
+export async function setOccurrenceStatusForUser(
+  ctx: MutationCtx,
+  userId: Id<"users">,
+  args: {
+    eventId: Id<"timetableEvents">;
+    date: string;
+    status: "pending" | "done" | "skipped";
+  },
+) {
+  await getOwnedEvent(ctx, userId, args.eventId);
+  requireDate(args.date);
+
+  const existing = await findOccurrence(ctx, userId, args.eventId, args.date);
+  const linkedTodo = await getLinkedTodo(ctx, userId, existing);
+
+  if (args.status === "skipped" && linkedTodo) {
+    throw new Error("Remove the catch-up task before skipping this lecture.");
+  }
+
+  const finalStatus =
+    args.status === "pending" && linkedTodo ? "todo" : args.status;
+
+  let occurrenceId: Id<"occurrences">;
+  if (existing) {
+    occurrenceId = existing._id;
+    await ctx.db.patch(occurrenceId, {
+      status: finalStatus,
+      completedAt: args.status === "done" ? Date.now() : undefined,
+      todoId: linkedTodo ? existing.todoId : undefined,
+    });
+  } else {
+    occurrenceId = await ctx.db.insert("occurrences", {
+      userId,
+      eventId: args.eventId,
+      date: args.date,
+      status: finalStatus,
+      completedAt: args.status === "done" ? Date.now() : undefined,
+    });
+  }
+
+  if (linkedTodo) {
+    await setTodoCompleted(
+      ctx,
+      userId,
+      linkedTodo._id,
+      finalStatus === "done",
+    );
+  }
+
+  return { occurrenceId, status: finalStatus };
+}
+
+export async function convertOccurrenceToTodoForUser(
+  ctx: MutationCtx,
+  userId: Id<"users">,
+  args: {
+    eventId: Id<"timetableEvents">;
+    date: string;
+    dueDate?: string;
+    highPriority?: boolean;
+    today?: string;
+  },
+) {
+  const event = await getOwnedEvent(ctx, userId, args.eventId);
+  requireDate(args.date);
+  const localToday = args.today && isYmd(args.today) ? args.today : args.date;
+
+  const existing = await findOccurrence(ctx, userId, args.eventId, args.date);
+
+  if (existing?.todoId) {
+    const todo = await ctx.db.get(existing.todoId);
+    if (todo && todo.userId === userId) {
+      await ctx.db.patch(existing._id, { status: "todo", completedAt: undefined });
+      await ctx.db.patch(todo._id, { completed: false, completedAt: undefined });
+      return todo._id;
+    }
+  }
+
+  const occurrenceId =
+    existing?._id ??
+    (await ctx.db.insert("occurrences", {
+      userId,
+      eventId: args.eventId,
+      date: args.date,
+      status: "todo",
+    }));
+
+  const todoId = await createCatchupTodo(
+    ctx,
+    userId,
+    event,
+    args.date,
+    localToday,
+    occurrenceId,
+    { highPriority: args.highPriority, dueDate: args.dueDate },
+  );
+
+  await ctx.db.patch(occurrenceId, {
+    status: "todo",
+    todoId,
+    completedAt: undefined,
+  });
+
+  return todoId;
+}
+
+export async function unlinkOccurrenceTodoForUser(
+  ctx: MutationCtx,
+  userId: Id<"users">,
+  args: { eventId: Id<"timetableEvents">; date: string },
+) {
+  await getOwnedEvent(ctx, userId, args.eventId);
+  requireDate(args.date);
+
+  const existing = await findOccurrence(ctx, userId, args.eventId, args.date);
+  if (!existing) return { deleted: false };
+
+  let deleted = false;
+  if (existing.todoId) {
+    const todo = await ctx.db.get(existing.todoId);
+    if (todo && todo.userId === userId && todo.sourceOccurrenceId === existing._id) {
+      await ctx.db.delete(todo._id);
+      deleted = true;
+    }
+  }
+
+  await ctx.db.patch(existing._id, {
+    status: existing.status === "done" ? "done" : "skipped",
+    todoId: undefined,
+    completedAt: existing.status === "done" ? existing.completedAt : undefined,
+  });
+
+  return { deleted };
+}
+
+export async function processMissedEventsForUser(
+  ctx: MutationCtx,
+  userId: Id<"users">,
+  args: { today: string; lookbackDays?: number },
+) {
+  requireDate(args.today);
+  const days = normalizeLookbackDays(args.lookbackDays);
+
+  const ignoredItems = await ctx.db
+    .query("ignoredEventTitles")
+    .withIndex("by_user", (q) => q.eq("userId", userId))
+    .collect();
+  const ignoredSet = new Set(ignoredItems.map((i) => i.title.toLowerCase()));
+
+  const events = await ctx.db
+    .query("timetableEvents")
+    .withIndex("by_user", (q) => q.eq("userId", userId))
+    .collect();
+
+  let created = 0;
+
+  for (const event of events) {
+    if (ignoredSet.has(event.title.toLowerCase())) continue;
+
+    const dates = pastOccurrenceDates(event, args.today, days);
+    if (dates.length === 0) continue;
+
+    for (const date of dates) {
+      const existing = await findOccurrence(ctx, userId, event._id, date);
+      if (existing) {
+        const linkedTodo = await getLinkedTodo(ctx, userId, existing);
+        if (existing.status === "todo" && !linkedTodo) {
+          await ctx.db.patch(existing._id, {
+            status: "skipped",
+            todoId: undefined,
+            completedAt: undefined,
+          });
+          continue;
+        }
+        if (!isCatchupCandidate(existing.status)) continue;
+        if (linkedTodo) continue;
+        if (existing.todoId) {
+          await ctx.db.patch(existing._id, { todoId: undefined });
+        }
+      }
+
+      if (event.isRecurring) {
+        if (event.recurrenceStart && event.recurrenceStart > date) continue;
+        if (event.recurrenceEnd && event.recurrenceEnd < date) continue;
+      }
+
+      const occurrenceId =
+        existing?._id ??
+        (await ctx.db.insert("occurrences", {
+          userId,
+          eventId: event._id,
+          date,
+          status: "todo",
+        }));
+
+      const todoId = await createCatchupTodo(
+        ctx,
+        userId,
+        event,
+        date,
+        args.today,
+        occurrenceId,
+      );
+      await ctx.db.patch(occurrenceId, {
+        status: "todo",
+        todoId,
+        completedAt: undefined,
+      });
+      created++;
+    }
+  }
+
+  return created;
+}
+
 /**
  * Mark a lecture done / pending / skipped. Linked catch-up todo state is synced
  * in the same transaction so the two views can never disagree.
@@ -117,52 +332,10 @@ export const setStatus = mutation({
     date: v.string(),
     status: SETTABLE_STATUS,
   },
-  handler: async (ctx, { eventId, date, status }) => {
+  handler: async (ctx, args) => {
     const userId = await getAuthUserId(ctx);
     if (!userId) throw new Error("Not authenticated");
-    await getOwnedEvent(ctx, userId, eventId);
-    requireDate(date);
-
-    const existing = await findOccurrence(ctx, userId, eventId, date);
-    // A dangling link from an older build must not keep the lecture stuck.
-    const linkedTodo = await getLinkedTodo(ctx, userId, existing);
-
-    if (status === "skipped" && linkedTodo) {
-      throw new Error("Remove the catch-up task before skipping this lecture.");
-    }
-
-    // Reopening a lecture whose catch-up task still exists returns it to "todo".
-    const finalStatus =
-      status === "pending" && linkedTodo ? "todo" : status;
-
-    let occurrenceId: Id<"occurrences">;
-    if (existing) {
-      occurrenceId = existing._id;
-      await ctx.db.patch(occurrenceId, {
-        status: finalStatus,
-        completedAt: status === "done" ? Date.now() : undefined,
-        todoId: linkedTodo ? existing.todoId : undefined,
-      });
-    } else {
-      occurrenceId = await ctx.db.insert("occurrences", {
-        userId,
-        eventId,
-        date,
-        status: finalStatus,
-        completedAt: status === "done" ? Date.now() : undefined,
-      });
-    }
-
-    if (linkedTodo) {
-      await setTodoCompleted(
-        ctx,
-        userId,
-        linkedTodo._id,
-        finalStatus === "done",
-      );
-    }
-
-    return { occurrenceId, status: finalStatus };
+    return await setOccurrenceStatusForUser(ctx, userId, args);
   },
 });
 
@@ -176,51 +349,10 @@ export const convertToTodo = mutation({
     /** The client's local "today"; keeps past catch-ups due today, not overdue. */
     today: v.optional(v.string()),
   },
-  handler: async (ctx, { eventId, date, dueDate, highPriority, today }) => {
+  handler: async (ctx, args) => {
     const userId = await getAuthUserId(ctx);
     if (!userId) throw new Error("Not authenticated");
-    const event = await getOwnedEvent(ctx, userId, eventId);
-    requireDate(date);
-    const localToday = today && isYmd(today) ? today : date;
-
-    const existing = await findOccurrence(ctx, userId, eventId, date);
-
-    if (existing?.todoId) {
-      const todo = await ctx.db.get(existing.todoId);
-      if (todo && todo.userId === userId) {
-        await ctx.db.patch(existing._id, { status: "todo", completedAt: undefined });
-        await ctx.db.patch(todo._id, { completed: false, completedAt: undefined });
-        return todo._id;
-      }
-      // Stale link: fall through and create a fresh todo.
-    }
-
-    const occurrenceId =
-      existing?._id ??
-      (await ctx.db.insert("occurrences", {
-        userId,
-        eventId,
-        date,
-        status: "todo",
-      }));
-
-    const todoId = await createCatchupTodo(
-      ctx,
-      userId,
-      event,
-      date,
-      localToday,
-      occurrenceId,
-      { highPriority, dueDate },
-    );
-
-    await ctx.db.patch(occurrenceId, {
-      status: "todo",
-      todoId,
-      completedAt: undefined,
-    });
-
-    return todoId;
+    return await convertOccurrenceToTodoForUser(ctx, userId, args);
   },
 });
 
@@ -233,31 +365,10 @@ export const unlinkTodo = mutation({
     eventId: v.id("timetableEvents"),
     date: v.string(),
   },
-  handler: async (ctx, { eventId, date }) => {
+  handler: async (ctx, args) => {
     const userId = await getAuthUserId(ctx);
     if (!userId) throw new Error("Not authenticated");
-    await getOwnedEvent(ctx, userId, eventId);
-    requireDate(date);
-
-    const existing = await findOccurrence(ctx, userId, eventId, date);
-    if (!existing) return { deleted: false };
-
-    let deleted = false;
-    if (existing.todoId) {
-      const todo = await ctx.db.get(existing.todoId);
-      if (todo && todo.userId === userId && todo.sourceOccurrenceId === existing._id) {
-        await ctx.db.delete(todo._id);
-        deleted = true;
-      }
-    }
-
-    await ctx.db.patch(existing._id, {
-      status: existing.status === "done" ? "done" : "skipped",
-      todoId: undefined,
-      completedAt: existing.status === "done" ? existing.completedAt : undefined,
-    });
-
-    return { deleted };
+    return await unlinkOccurrenceTodoForUser(ctx, userId, args);
   },
 });
 
@@ -270,85 +381,9 @@ export const processMissedEvents = mutation({
     today: v.string(),
     lookbackDays: v.optional(v.number()),
   },
-  handler: async (ctx, { today, lookbackDays }) => {
+  handler: async (ctx, args) => {
     const userId = await getAuthUserId(ctx);
     if (!userId) throw new Error("Not authenticated");
-    requireDate(today);
-    const days = normalizeLookbackDays(lookbackDays);
-
-    const ignoredItems = await ctx.db
-      .query("ignoredEventTitles")
-      .withIndex("by_user", (q) => q.eq("userId", userId))
-      .collect();
-    const ignoredSet = new Set(ignoredItems.map((i) => i.title.toLowerCase()));
-
-    const events = await ctx.db
-      .query("timetableEvents")
-      .withIndex("by_user", (q) => q.eq("userId", userId))
-      .collect();
-
-    let created = 0;
-
-    for (const event of events) {
-      if (ignoredSet.has(event.title.toLowerCase())) continue;
-
-      const dates = pastOccurrenceDates(event, today, days);
-      if (dates.length === 0) continue;
-
-      for (const date of dates) {
-        const existing = await findOccurrence(ctx, userId, event._id, date);
-        if (existing) {
-          const linkedTodo = await getLinkedTodo(ctx, userId, existing);
-          // "todo" with no live task means an older build deleted the task
-          // without recording it: treat it as skipped, never regenerate it.
-          if (existing.status === "todo" && !linkedTodo) {
-            await ctx.db.patch(existing._id, {
-              status: "skipped",
-              todoId: undefined,
-              completedAt: undefined,
-            });
-            continue;
-          }
-          if (!isCatchupCandidate(existing.status)) continue;
-          if (linkedTodo) continue;
-          if (existing.todoId) {
-            await ctx.db.patch(existing._id, { todoId: undefined });
-          }
-        }
-
-        // Ignore events that are outside the event's active range (the pure
-        // helper already checks this, but one-off/recurring data can be odd).
-        if (event.isRecurring) {
-          if (event.recurrenceStart && event.recurrenceStart > date) continue;
-          if (event.recurrenceEnd && event.recurrenceEnd < date) continue;
-        }
-
-        const occurrenceId =
-          existing?._id ??
-          (await ctx.db.insert("occurrences", {
-            userId,
-            eventId: event._id,
-            date,
-            status: "todo",
-          }));
-
-        const todoId = await createCatchupTodo(
-          ctx,
-          userId,
-          event,
-          date,
-          today,
-          occurrenceId,
-        );
-        await ctx.db.patch(occurrenceId, {
-          status: "todo",
-          todoId,
-          completedAt: undefined,
-        });
-        created++;
-      }
-    }
-
-    return created;
+    return await processMissedEventsForUser(ctx, userId, args);
   },
 });

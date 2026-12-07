@@ -1,0 +1,24 @@
+{
+	"$schema": "node_modules/wrangler/config-schema.json",
+	"name": "myterm-mcp",
+	"main": "src/index.ts",
+	"compatibility_date": "2026-12-06",
+	"compatibility_flags": [
+		"nodejs_compat",
+		"global_fetch_strictly_public"
+	],
+	"vars": {
+		// Public URL of this Worker (e.g. https://myterm-mcp.<account>.workers.dev or https://mcp.myterm.work)
+		"PUBLIC_URL": "https://myterm-mcp.soft-resonance-63c0.workers.dev",
+		// Convex deployment URLs (override in .dev.vars for local dev or wrangler vars/secrets for prod)
+		"CONVEX_URL": "https://colorless-avocet-759.eu-west-1.convex.cloud/",
+		"CONVEX_SITE_URL": "https://colorless-avocet-759.eu-west-1.convex.site"
+	},
+	"kv_namespaces": [
+		{
+			"binding": "OAUTH_KV",
+			"id": "3253ff37f06a4a8eae1afe832ad5b5f7",
+			"remote": true
+		}
+	]
+}

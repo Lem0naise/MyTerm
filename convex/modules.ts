@@ -1,18 +1,156 @@
 import { query, mutation } from "./_generated/server";
+import type { MutationCtx, QueryCtx } from "./_generated/server";
+import type { Id } from "./_generated/dataModel";
 import { v } from "convex/values";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import { matchModuleByTitle } from "./moduleMatcher";
 import { assertSafePatterns } from "./lib/patterns";
+
+export async function listModulesForUser(ctx: QueryCtx, userId: Id<"users">) {
+  return await ctx.db
+    .query("modules")
+    .withIndex("by_user", (q) => q.eq("userId", userId))
+    .collect();
+}
+
+export async function createModuleForUser(
+  ctx: MutationCtx,
+  userId: Id<"users">,
+  args: { name: string; patterns: string[]; color?: string },
+) {
+  const trimmed = args.name.trim();
+  if (!trimmed) throw new Error("Module name is required");
+  assertSafePatterns(args.patterns);
+  return await ctx.db.insert("modules", {
+    userId,
+    name: trimmed,
+    patterns: args.patterns.map((p) => p.trim()).filter(Boolean),
+    color: args.color,
+  });
+}
+
+export async function updateModuleForUser(
+  ctx: MutationCtx,
+  userId: Id<"users">,
+  args: {
+    id: Id<"modules">;
+    name?: string;
+    patterns?: string[];
+    color?: string | null;
+  },
+) {
+  const mod = await ctx.db.get(args.id);
+  if (!mod || mod.userId !== userId) throw new Error("Not found");
+
+  const patch: Record<string, unknown> = {};
+  if (args.name !== undefined) {
+    const trimmed = args.name.trim();
+    if (!trimmed) throw new Error("Module name is required");
+    patch.name = trimmed;
+  }
+  if (args.patterns !== undefined) {
+    assertSafePatterns(args.patterns);
+    patch.patterns = args.patterns.map((p) => p.trim()).filter(Boolean);
+  }
+  if (args.color !== undefined) patch.color = args.color ?? undefined;
+  if (Object.keys(patch).length > 0) await ctx.db.patch(args.id, patch);
+}
+
+export async function removeModuleForUser(
+  ctx: MutationCtx,
+  userId: Id<"users">,
+  id: Id<"modules">,
+) {
+  const mod = await ctx.db.get(id);
+  if (!mod || mod.userId !== userId) throw new Error("Not found");
+
+  const events = await ctx.db
+    .query("timetableEvents")
+    .withIndex("by_user", (q) => q.eq("userId", userId))
+    .collect();
+  for (const event of events) {
+    if (event.moduleId === id) {
+      await ctx.db.patch(event._id, { moduleId: undefined });
+    }
+  }
+
+  const todos = await ctx.db
+    .query("todos")
+    .withIndex("by_user", (q) => q.eq("userId", userId))
+    .collect();
+  for (const todo of todos) {
+    if (todo.moduleId === id) {
+      await ctx.db.patch(todo._id, { moduleId: undefined });
+    }
+  }
+
+  await ctx.db.delete(id);
+}
+
+export async function assignEventModuleForUser(
+  ctx: MutationCtx,
+  userId: Id<"users">,
+  args: { eventId: Id<"timetableEvents">; moduleId?: Id<"modules"> },
+) {
+  const event = await ctx.db.get(args.eventId);
+  if (!event || event.userId !== userId) throw new Error("Not found");
+  if (args.moduleId) {
+    const mod = await ctx.db.get(args.moduleId);
+    if (!mod || mod.userId !== userId) throw new Error("Module not found");
+  }
+  await ctx.db.patch(args.eventId, { moduleId: args.moduleId });
+}
+
+export async function autoAssignModulesForUser(
+  ctx: MutationCtx,
+  userId: Id<"users">,
+) {
+  let assigned = 0;
+
+  const events = await ctx.db
+    .query("timetableEvents")
+    .withIndex("by_user", (q) => q.eq("userId", userId))
+    .collect();
+
+  for (const event of events) {
+    const matchedId = await matchModuleByTitle(ctx, userId, event.title);
+    if (matchedId && event.moduleId !== matchedId) {
+      await ctx.db.patch(event._id, { moduleId: matchedId });
+      assigned++;
+    }
+  }
+
+  const todos = await ctx.db
+    .query("todos")
+    .withIndex("by_user", (q) => q.eq("userId", userId))
+    .collect();
+
+  for (const todo of todos) {
+    if (todo.moduleId) continue;
+    if (todo.linkedEventId) {
+      const parentEvent = await ctx.db.get(todo.linkedEventId);
+      if (parentEvent?.moduleId) {
+        await ctx.db.patch(todo._id, { moduleId: parentEvent.moduleId });
+        assigned++;
+        continue;
+      }
+    }
+    const matchedId = await matchModuleByTitle(ctx, userId, todo.title);
+    if (matchedId) {
+      await ctx.db.patch(todo._id, { moduleId: matchedId });
+      assigned++;
+    }
+  }
+
+  return { assigned };
+}
 
 export const list = query({
   args: {},
   handler: async (ctx) => {
     const userId = await getAuthUserId(ctx);
     if (!userId) return null;
-    return await ctx.db
-      .query("modules")
-      .withIndex("by_user", (q) => q.eq("userId", userId))
-      .collect();
+    return await listModulesForUser(ctx, userId);
   },
 });
 
@@ -22,18 +160,10 @@ export const create = mutation({
     patterns: v.array(v.string()),
     color: v.optional(v.string()),
   },
-  handler: async (ctx, { name, patterns, color }) => {
+  handler: async (ctx, args) => {
     const userId = await getAuthUserId(ctx);
     if (!userId) throw new Error("Not authenticated");
-    const trimmed = name.trim();
-    if (!trimmed) throw new Error("Module name is required");
-    assertSafePatterns(patterns);
-    return await ctx.db.insert("modules", {
-      userId,
-      name: trimmed,
-      patterns: patterns.map((p) => p.trim()).filter(Boolean),
-      color,
-    });
+    return await createModuleForUser(ctx, userId, args);
   },
 });
 
@@ -44,24 +174,10 @@ export const update = mutation({
     patterns: v.optional(v.array(v.string())),
     color: v.optional(v.union(v.string(), v.null())),
   },
-  handler: async (ctx, { id, name, patterns, color }) => {
+  handler: async (ctx, args) => {
     const userId = await getAuthUserId(ctx);
     if (!userId) throw new Error("Not authenticated");
-    const mod = await ctx.db.get(id);
-    if (!mod || mod.userId !== userId) throw new Error("Not found");
-
-    const patch: Record<string, unknown> = {};
-    if (name !== undefined) {
-      const trimmed = name.trim();
-      if (!trimmed) throw new Error("Module name is required");
-      patch.name = trimmed;
-    }
-    if (patterns !== undefined) {
-      assertSafePatterns(patterns);
-      patch.patterns = patterns.map((p) => p.trim()).filter(Boolean);
-    }
-    if (color !== undefined) patch.color = color ?? undefined;
-    if (Object.keys(patch).length > 0) await ctx.db.patch(id, patch);
+    await updateModuleForUser(ctx, userId, args);
   },
 });
 
@@ -71,30 +187,7 @@ export const remove = mutation({
   handler: async (ctx, { id }) => {
     const userId = await getAuthUserId(ctx);
     if (!userId) throw new Error("Not authenticated");
-    const mod = await ctx.db.get(id);
-    if (!mod || mod.userId !== userId) throw new Error("Not found");
-
-    const events = await ctx.db
-      .query("timetableEvents")
-      .withIndex("by_user", (q) => q.eq("userId", userId))
-      .collect();
-    for (const event of events) {
-      if (event.moduleId === id) {
-        await ctx.db.patch(event._id, { moduleId: undefined });
-      }
-    }
-
-    const todos = await ctx.db
-      .query("todos")
-      .withIndex("by_user", (q) => q.eq("userId", userId))
-      .collect();
-    for (const todo of todos) {
-      if (todo.moduleId === id) {
-        await ctx.db.patch(todo._id, { moduleId: undefined });
-      }
-    }
-
-    await ctx.db.delete(id);
+    await removeModuleForUser(ctx, userId, id);
   },
 });
 
@@ -103,16 +196,10 @@ export const assignEvent = mutation({
     eventId: v.id("timetableEvents"),
     moduleId: v.optional(v.id("modules")),
   },
-  handler: async (ctx, { eventId, moduleId }) => {
+  handler: async (ctx, args) => {
     const userId = await getAuthUserId(ctx);
     if (!userId) throw new Error("Not authenticated");
-    const event = await ctx.db.get(eventId);
-    if (!event || event.userId !== userId) throw new Error("Not found");
-    if (moduleId) {
-      const mod = await ctx.db.get(moduleId);
-      if (!mod || mod.userId !== userId) throw new Error("Module not found");
-    }
-    await ctx.db.patch(eventId, { moduleId });
+    await assignEventModuleForUser(ctx, userId, args);
   },
 });
 
@@ -121,45 +208,6 @@ export const autoAssignAll = mutation({
   handler: async (ctx) => {
     const userId = await getAuthUserId(ctx);
     if (!userId) throw new Error("Not authenticated");
-
-    let assigned = 0;
-
-    const events = await ctx.db
-      .query("timetableEvents")
-      .withIndex("by_user", (q) => q.eq("userId", userId))
-      .collect();
-
-    for (const event of events) {
-      const matchedId = await matchModuleByTitle(ctx, userId, event.title);
-      if (matchedId && event.moduleId !== matchedId) {
-        await ctx.db.patch(event._id, { moduleId: matchedId });
-        assigned++;
-      }
-    }
-
-    // Assign todos: inherit from linked event, or match title directly
-    const todos = await ctx.db
-      .query("todos")
-      .withIndex("by_user", (q) => q.eq("userId", userId))
-      .collect();
-
-    for (const todo of todos) {
-      if (todo.moduleId) continue;
-      if (todo.linkedEventId) {
-        const parentEvent = await ctx.db.get(todo.linkedEventId);
-        if (parentEvent?.moduleId) {
-          await ctx.db.patch(todo._id, { moduleId: parentEvent.moduleId });
-          assigned++;
-          continue;
-        }
-      }
-      const matchedId = await matchModuleByTitle(ctx, userId, todo.title);
-      if (matchedId) {
-        await ctx.db.patch(todo._id, { moduleId: matchedId });
-        assigned++;
-      }
-    }
-
-    return { assigned };
+    return await autoAssignModulesForUser(ctx, userId);
   },
 });
