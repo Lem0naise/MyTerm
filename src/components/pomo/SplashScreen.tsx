@@ -1,80 +1,54 @@
 import { useState, useEffect, useRef } from "react";
 import { getTimerInstance } from "./timerState";
 import { isTimerOwner } from "./timerLeader";
-import { isSplashSoundEnabled } from "../../data/preferencesStore";
+import { playChime } from "./sound";
 
-function playChime(descending = false) {
-  if (!isSplashSoundEnabled()) return;
-  try {
-    const ctx = new (window.AudioContext || (window as unknown as { AudioContext: typeof AudioContext }).AudioContext)();
-    const baseNotes = [523.25, 659.25, 783.99]; // C5, E5, G5 — ascending
-    const notes = descending ? [...baseNotes].reverse() : baseNotes;
-    const chimeDuration = notes.length * 0.15 + 0.35;
-    const gap = 0.5;
-    const repeats = 5;
-
-    for (let r = 0; r < repeats; r++) {
-      const offset = r * (chimeDuration + gap);
-      notes.forEach((freq, i) => {
-        const osc = ctx.createOscillator();
-        const gain = ctx.createGain();
-        osc.type = "sine";
-        osc.frequency.value = freq;
-        const t = ctx.currentTime + offset + i * 0.15;
-        gain.gain.setValueAtTime(0.25, t);
-        gain.gain.exponentialRampToValueAtTime(0.001, t + 0.35);
-        osc.connect(gain);
-        gain.connect(ctx.destination);
-        osc.start(t);
-        osc.stop(t + 0.35);
-      });
-    }
-
-    // Browsers cap live AudioContexts, so release this one once it is silent.
-    const totalMs = (repeats * (chimeDuration + gap) + 0.5) * 1000;
-    window.setTimeout(() => {
-      void ctx.close().catch(() => {
-        // Already closed.
-      });
-    }, totalMs);
-  } catch {
-    // Audio not available
-  }
+function computeRemainingSeconds(splashUntil: Date | null | undefined): number {
+  if (!splashUntil) return 0;
+  return Math.max(0, Math.ceil((splashUntil.getTime() - Date.now()) / 1000));
 }
 
 export function SplashScreen({ onSkip }: { onSkip: () => void }) {
   const timer = getTimerInstance();
-  const [countdown, setCountdown] = useState(() => {
-    if (!timer?.splashUntil) return 10;
-    return Math.max(0, Math.ceil((timer.splashUntil.getTime() - Date.now()) / 1000));
-  });
+  const [countdown, setCountdown] = useState(() =>
+    computeRemainingSeconds(timer?.splashUntil),
+  );
   const soundPlayed = useRef(false);
+  const containerRef = useRef<HTMLDivElement>(null);
   const onSkipRef = useRef(onSkip);
   onSkipRef.current = onSkip;
 
   useEffect(() => {
+    containerRef.current?.focus();
+
+    let stopChime: (() => void) | null = null;
     if (!soundPlayed.current) {
       soundPlayed.current = true;
       // Only the owner drives the splash, so only it makes the noise.
       if (isTimerOwner()) {
         const isBreak = timer?.splashLabel === "BREAK TIME";
-        playChime(!isBreak); // ascending for break, descending for work
+        stopChime = playChime({ descending: !isBreak, repeats: 5 });
       }
     }
-    const remainingMs = timer?.splashUntil
-      ? Math.max(0, timer.splashUntil.getTime() - Date.now())
-      : 10000;
-    const timeout = setTimeout(() => {
-      onSkipRef.current();
-    }, remainingMs);
 
-    const id = setInterval(() => {
-      setCountdown((c) => (c <= 1 ? 0 : c - 1));
-    }, 1000);
+    const syncCountdown = () => {
+      const current = getTimerInstance();
+      const left = computeRemainingSeconds(current?.splashUntil);
+      setCountdown(left);
+      // Only the owner auto-exits the splash to avoid concurrent localStorage
+      // overwrites across tabs; manual clicks still work from any tab.
+      if (left <= 0 && isTimerOwner() && current?.isInSplash()) {
+        onSkipRef.current();
+      }
+    };
+
+    const id = window.setInterval(syncCountdown, 250);
+    document.addEventListener("visibilitychange", syncCountdown);
 
     return () => {
-      clearInterval(id);
-      clearTimeout(timeout);
+      window.clearInterval(id);
+      document.removeEventListener("visibilitychange", syncCountdown);
+      stopChime?.();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -85,17 +59,29 @@ export function SplashScreen({ onSkip }: { onSkip: () => void }) {
   const bgFrom = isBreak ? "#98d9c2" : "#f4a7b9";
   const bgTo = isBreak ? "#50b894" : "#e7768f";
   const textColor = isBreak ? "text-mint-600" : "text-rose-600";
+  const heading = isBreak ? "Take a Break!" : "Get to Work!";
 
   return (
     <div
+      ref={containerRef}
+      role="dialog"
+      aria-modal="true"
+      aria-label={heading}
+      tabIndex={-1}
       onClick={onSkip}
-      className="fixed inset-0 z-[200] flex items-center justify-center cursor-pointer overflow-hidden"
+      onKeyDown={(event) => {
+        if (event.key === "Escape" || event.key === "Enter" || event.key === " ") {
+          event.preventDefault();
+          onSkip();
+        }
+      }}
+      className="fixed inset-0 z-[200] flex items-center justify-center cursor-pointer overflow-hidden focus:outline-none"
       style={{ background: `linear-gradient(135deg, ${bgFrom} 0%, ${bgTo} 100%)` }}
     >
       {/* Paint splash blobs */}
       <div className="absolute inset-0 opacity-30 pointer-events-none">
         <div
-          className="absolute rounded-full animate-ping"
+          className="absolute rounded-full motion-safe:animate-ping"
           style={{
             width: 300, height: 300,
             background: `radial-gradient(circle, rgba(255,255,255,0.6) 0%, transparent 70%)`,
@@ -104,7 +90,7 @@ export function SplashScreen({ onSkip }: { onSkip: () => void }) {
           }}
         />
         <div
-          className="absolute rounded-full animate-pulse"
+          className="absolute rounded-full motion-safe:animate-pulse"
           style={{
             width: 200, height: 200,
             background: `radial-gradient(circle, rgba(255,255,255,0.4) 0%, transparent 70%)`,
@@ -113,7 +99,7 @@ export function SplashScreen({ onSkip }: { onSkip: () => void }) {
           }}
         />
         <div
-          className="absolute rounded-full animate-bounce"
+          className="absolute rounded-full motion-safe:animate-bounce"
           style={{
             width: 250, height: 250,
             background: `radial-gradient(circle, rgba(255,255,255,0.3) 0%, transparent 70%)`,
@@ -158,13 +144,13 @@ export function SplashScreen({ onSkip }: { onSkip: () => void }) {
         <h1 className={`text-[clamp(1.5rem,11vw,4.5rem)] font-bold font-hand ${textColor} drop-shadow-lg`}
           style={{ textShadow: "0 4px 20px rgba(0,0,0,0.15)" }}
         >
-          {timer.splashLabel === "BREAK TIME" ? "Take a Break!" : "Get to Work!"}
+          {heading}
         </h1>
         <div className="mt-8 text-[clamp(1.5rem,9vw,3rem)] font-bold font-pomo text-white drop-shadow-lg">
           {countdown}
         </div>
         <p className="mt-6 text-xs font-bold text-white/60 uppercase tracking-wider">
-          tap to skip
+          tap or press space to skip
         </p>
       </div>
 

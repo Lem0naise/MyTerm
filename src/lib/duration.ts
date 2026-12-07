@@ -7,3 +7,14 @@ export function formatDuration(mins: number): string {
   }
   return `${m} min`;
 }
+
+/** Formats seconds as MM:SS, or H:MM:SS once elapsed/remaining reaches 1 hour. */
+export function formatClock(totalSeconds: number): string {
+  const clamped = Math.max(0, Math.floor(totalSeconds));
+  const h = Math.floor(clamped / 3600);
+  const m = Math.floor((clamped % 3600) / 60);
+  const s = clamped % 60;
+  const mm = String(m).padStart(2, "0");
+  const ss = String(s).padStart(2, "0");
+  return h > 0 ? `${h}:${mm}:${ss}` : `${mm}:${ss}`;
+}

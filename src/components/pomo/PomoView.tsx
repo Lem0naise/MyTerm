@@ -14,9 +14,12 @@ import {
   startTimer,
   startStopwatch,
   stopTimer,
+  clearTimer,
   persist,
   consumeCycleCompleted,
+  useTimerTick,
 } from "./timerState";
+import { unlockAudio } from "./sound";
 import type { TimerPhase } from "./PomoTimer";
 import type {
   PomoSession,
@@ -82,14 +85,13 @@ function genBlockId() {
 }
 
 export function PomoView({
-  pomoTick,
   onGoToTodos,
   onImmersiveChange,
 }: {
-  pomoTick: number;
   onGoToTodos?: () => void;
   onImmersiveChange?: (immersive: boolean) => void;
 }) {
+  const pomoTick = useTimerTick();
   const [view, setView] = useState<PomoView>(() => {
     const timer = getTimerInstance();
     return timer?.isRunning ? "timer" : "menu";
@@ -156,7 +158,10 @@ export function PomoView({
           pomoMode={pomoMode}
           onModeChange={setPomoMode}
           hasActiveTimer={!!timer?.isRunning}
-          onResume={() => setView("timer")}
+          onResume={() => {
+            if (timer?.isRunning) setPomoMode(timer.mode);
+            setView("timer");
+          }}
           onBegin={() => setView("begin")}
           onLog={() => setView("log")}
           onSummary={() => setView("summary")}
@@ -189,9 +194,8 @@ export function PomoView({
           onCancel={() => setView("menu")}
         />
       )}
-      {view === "timer" && pomoMode === "timer" && (
+      {view === "timer" && (timer?.isRunning ? timer.mode : pomoMode) === "timer" && (
         <TimerView
-          key={denseTimer ? "dense" : "full"}
           density={density}
           pomoTick={pomoTick}
           addSession={addSession}
@@ -208,7 +212,7 @@ export function PomoView({
           showToast={showToast}
         />
       )}
-      {view === "timer" && pomoMode === "stopwatch" && (
+      {view === "timer" && (timer?.isRunning ? timer.mode : pomoMode) === "stopwatch" && (
         <StopwatchView
           density={density}
           pomoTick={pomoTick}
@@ -248,7 +252,10 @@ export function PomoView({
         <FloatingPomo
           timer={timer}
           tick={pomoTick}
-          onNavigate={() => setView("timer")}
+          onNavigate={() => {
+            if (timer?.isRunning) setPomoMode(timer.mode);
+            setView("timer");
+          }}
         />
       )}
     </div>
@@ -647,13 +654,9 @@ function CycleBlockRow({
         <span className={`text-xs font-bold min-w-[60px] ${isWork ? "text-rose-500" : "text-mint-500"}`}>
           {getBlockLabel(block)}
         </span>
-        <input
-          type="number"
-          min={1}
-          step={1}
-          value={block.duration}
-          onChange={(e) => onDuration(block.id, parseFloat(e.target.value) || 1)}
-          className="w-12 px-1.5 py-1 text-xs text-center border border-cream-200 rounded bg-white focus:outline-none focus:ring-1 focus:ring-rose-300"
+        <BlockDurationInput
+          duration={block.duration}
+          onChange={(next) => onDuration(block.id, next)}
         />
         <span className="text-[10px] text-stone-400">m</span>
         {isWork ? (
@@ -860,6 +863,13 @@ function TimerView({
       handleSkip();
       return;
     }
+    const nextPhase = timer.cyclePhases[timer.currentPhaseIndex + 1];
+    // If the next scheduled phase is already a break, advance straight to it
+    // instead of inserting a back-to-back break.
+    if (nextPhase?.type === "break") {
+      handleSkip();
+      return;
+    }
     // Save current work session
     const elapsed = timer.stop();
     saveWorkMinutes(timer, elapsed, addSession);
@@ -884,6 +894,7 @@ function TimerView({
 
   const togglePause = () => {
     if (timer.isPaused) {
+      unlockAudio();
       timer.resume();
     } else {
       timer.pause();
@@ -1134,7 +1145,7 @@ function PhaseTimeline({
   const phases = future.map((phase, relativeIdx) => {
     const prevDurations = future.slice(0, relativeIdx).reduce((s, p) => s + p.duration, 0);
     const idx = t.currentPhaseIndex + 1 + relativeIdx;
-    const baseMs = t.endTime?.getTime() ?? new Date().getTime();
+    const baseMs = t.getPhaseEndTime()?.getTime() ?? new Date().getTime();
     const blockEndMs = baseMs + (prevDurations + phase.duration) * 60 * 1000;
     return {
       phase,
@@ -1145,7 +1156,7 @@ function PhaseTimeline({
     };
   });
 
-  function handleMouseMove(e: MouseEvent) {
+  const handlePointerMove = (e: React.PointerEvent) => {
     const drag = dragRef.current;
     if (!drag) return;
     if (drag.type === "resize-right" || drag.type === "resize-left") {
@@ -1165,9 +1176,9 @@ function PhaseTimeline({
         setDragOverIdx(null);
       }
     }
-  }
+  };
 
-  function handleMouseUp() {
+  const handlePointerEnd = () => {
     const drag = dragRef.current;
     const overIdx = dragOverIdxRef.current;
     if (drag?.type === "reorder" && overIdx !== null && overIdx !== drag.startOrderIdx) {
@@ -1179,22 +1190,22 @@ function PhaseTimeline({
     dragRef.current = null;
     dragOverIdxRef.current = null;
     setDragOverIdx(null);
-    window.removeEventListener("mousemove", handleMouseMove);
-    window.removeEventListener("mouseup", handleMouseUp);
-  }
+  };
 
-  const handleMouseDown = (
-    e: React.MouseEvent,
+  const handlePointerDown = (
+    e: React.PointerEvent,
     type: "resize-right" | "resize-left" | "reorder",
     phaseIdx: number,
     relativeIdx: number,
   ) => {
-    e.preventDefault();
     e.stopPropagation();
     const phase = future[relativeIdx];
     dragRef.current = { type, phaseIdx, startX: e.clientX, startDuration: phase.duration, startOrderIdx: relativeIdx };
-    window.addEventListener("mousemove", handleMouseMove);
-    window.addEventListener("mouseup", handleMouseUp);
+    try {
+      (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+    } catch {
+      // Synthetic pointer events may not support capture.
+    }
   };
 
   return (
@@ -1227,7 +1238,9 @@ function PhaseTimeline({
             workLabel={workLabel}
             armedTaskId={armedTaskId}
             isReorderTarget={dragOverIdx === relativeIdx}
-            onReorderStart={handleMouseDown}
+            onPointerStart={handlePointerDown}
+            onPointerMove={handlePointerMove}
+            onPointerEnd={handlePointerEnd}
             onRemove={onRemoveFuture}
             onAssign={onAssignTask}
             onClear={onClearTask}
@@ -1246,7 +1259,9 @@ function FuturePhaseCard({
   workLabel,
   armedTaskId,
   isReorderTarget,
-  onReorderStart,
+  onPointerStart,
+  onPointerMove,
+  onPointerEnd,
   onRemove,
   onAssign,
   onClear,
@@ -1258,12 +1273,14 @@ function FuturePhaseCard({
   workLabel: string;
   armedTaskId: string | null;
   isReorderTarget: boolean;
-  onReorderStart: (
-    e: React.MouseEvent,
+  onPointerStart: (
+    e: React.PointerEvent,
     type: "resize-right" | "resize-left" | "reorder",
     phaseIdx: number,
     relativeIdx: number,
   ) => void;
+  onPointerMove: (e: React.PointerEvent) => void;
+  onPointerEnd: () => void;
   onRemove: (idx: number) => void;
   onAssign: (phaseIndex: number, taskId: string) => void;
   onClear: (phaseIndex: number) => void;
@@ -1287,19 +1304,24 @@ function FuturePhaseCard({
   return (
     <div
       ref={setNodeRef}
-      className={`relative rounded-lg border px-3 py-2 flex flex-col items-center min-w-[80px] cursor-grab active:cursor-grabbing select-none transition-colors ${bg} ${
+      className={`relative rounded-lg border px-3 py-2 flex flex-col items-center min-w-[80px] cursor-grab active:cursor-grabbing select-none touch-none transition-colors ${bg} ${
         isReorderTarget ? "ring-2 ring-lavender-400 z-10" : ""
       } ${isOver ? "ring-2 ring-amber-300 border-amber-300 bg-amber-50" : ""} ${
         armedTaskId && isWork && !isOver ? "ring-1 ring-rose-200" : ""
       }`}
-      onMouseDown={(e) => onReorderStart(e, "reorder", idx, relativeIdx)}
+      onPointerDown={(e) => onPointerStart(e, "reorder", idx, relativeIdx)}
+      onPointerMove={onPointerMove}
+      onPointerUp={onPointerEnd}
+      onPointerCancel={onPointerEnd}
       onClick={handleClick}
     >
       {/* Remove button */}
       <button
+        type="button"
         data-no-assign
-        onMouseDown={(e) => e.stopPropagation()}
+        onPointerDown={(e) => e.stopPropagation()}
         onClick={(e) => { e.stopPropagation(); onRemove(idx); }}
+        aria-label={`Remove ${isWork ? workLabel : phase.label}`}
         className="absolute -top-1.5 -right-1.5 w-4 h-4 bg-rose-400 hover:bg-rose-500 text-white rounded-full flex items-center justify-center text-[10px] leading-none shadow-sm"
       >
         ×
@@ -1308,13 +1330,19 @@ function FuturePhaseCard({
       {/* Resize handles */}
       <div
         data-no-assign
-        className="absolute left-0 top-0 bottom-0 w-1.5 cursor-col-resize hover:bg-black/10 rounded-l-lg"
-        onMouseDown={(e) => onReorderStart(e, "resize-left", idx, relativeIdx)}
+        className="absolute left-0 top-0 bottom-0 w-2 cursor-col-resize touch-none hover:bg-black/10 rounded-l-lg"
+        onPointerDown={(e) => onPointerStart(e, "resize-left", idx, relativeIdx)}
+        onPointerMove={onPointerMove}
+        onPointerUp={onPointerEnd}
+        onPointerCancel={onPointerEnd}
       />
       <div
         data-no-assign
-        className="absolute right-0 top-0 bottom-0 w-1.5 cursor-col-resize hover:bg-black/10 rounded-r-lg"
-        onMouseDown={(e) => onReorderStart(e, "resize-right", idx, relativeIdx)}
+        className="absolute right-0 top-0 bottom-0 w-2 cursor-col-resize touch-none hover:bg-black/10 rounded-r-lg"
+        onPointerDown={(e) => onPointerStart(e, "resize-right", idx, relativeIdx)}
+        onPointerMove={onPointerMove}
+        onPointerUp={onPointerEnd}
+        onPointerCancel={onPointerEnd}
       />
 
       <span className={`text-[10px] font-bold uppercase tracking-wider ${textColor}`}>
@@ -1480,7 +1508,14 @@ function StopwatchView({
           />
         </div>
         <div className="flex gap-3">
-          <button onClick={onEnd} className="flex-1 py-2.5 bg-cream-100 hover:bg-cream-200 text-stone-500 font-bold rounded-xl text-sm transition-colors">
+          <button
+            type="button"
+            onClick={() => {
+              clearTimer();
+              onEnd();
+            }}
+            className="flex-1 py-2.5 bg-cream-100 hover:bg-cream-200 text-stone-500 font-bold rounded-xl text-sm transition-colors"
+          >
             End
           </button>
           <button onClick={handleConfirmTask} disabled={!nextTask} className="flex-1 py-2.5 bg-amber-400 hover:bg-amber-500 disabled:bg-stone-200 text-white font-bold rounded-xl text-sm transition-colors shadow-sm">
@@ -1564,5 +1599,49 @@ function StopwatchView({
         </button>
       </div>
     </div>
+  );
+}
+
+function BlockDurationInput({
+  duration,
+  onChange,
+}: {
+  duration: number;
+  onChange: (minutes: number) => void;
+}) {
+  const [draft, setDraft] = useState(String(duration));
+  const [prevDuration, setPrevDuration] = useState(duration);
+
+  if (duration !== prevDuration) {
+    setPrevDuration(duration);
+    setDraft(String(duration));
+  }
+
+  const commit = () => {
+    const parsed = Math.round(Number(draft.trim()));
+    const clamped =
+      Number.isFinite(parsed) && parsed >= 1 ? Math.min(240, parsed) : 1;
+    setDraft(String(clamped));
+    if (clamped !== duration) onChange(clamped);
+  };
+
+  return (
+    <input
+      type="number"
+      min={1}
+      max={240}
+      step={1}
+      value={draft}
+      aria-label="Block duration in minutes"
+      onChange={(e) => setDraft(e.target.value)}
+      onBlur={commit}
+      onKeyDown={(e) => {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          commit();
+        }
+      }}
+      className="w-12 px-1.5 py-1 text-xs text-center border border-cream-200 rounded bg-white focus:outline-none focus:ring-1 focus:ring-rose-300"
+    />
   );
 }

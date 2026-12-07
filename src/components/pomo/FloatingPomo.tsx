@@ -1,30 +1,31 @@
+import { formatClock } from "../../lib/duration";
 import type { PomoTimer } from "./PomoTimer";
+import { useTimerTick } from "./timerState";
 
 export function FloatingPomo({
   timer,
   onNavigate,
 }: {
   timer: PomoTimer;
-  tick: number;
+  tick?: number;
   onNavigate: () => void;
 }) {
+  useTimerTick();
   const isStopwatch = timer.mode === "stopwatch";
-  const elapsed = timer.getElapsedSeconds();
-  const mins = Math.floor(elapsed / 60);
-  const secs = elapsed % 60;
+  const seconds = isStopwatch ? timer.getElapsedSeconds() : timer.getTimeLeft();
   const bg = isStopwatch ? "bg-amber-400" : timer.phase?.type === "break" ? "bg-mint-500" : "bg-rose-400";
-  const pulse = timer.isPaused ? "" : "animate-pulse";
+  const pulse = timer.isPaused ? "" : "motion-safe:animate-pulse";
 
   return (
     <button
+      type="button"
       onClick={onNavigate}
+      aria-label="Open active focus timer"
       className={`fixed top-4 right-4 z-50 flex items-center gap-2 px-3 py-2 rounded-xl shadow-lg text-white text-sm font-bold transition-all hover:scale-105 ${bg} ${pulse}`}
     >
       <div className={`w-2.5 h-2.5 rounded-full ${timer.isPaused ? "bg-white/80" : "bg-white"}`} />
       <span className="font-pomo">
-        {timer.isPaused
-          ? "paused"
-          : `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`}
+        {timer.isPaused ? "paused" : formatClock(seconds)}
       </span>
       <span className="text-xs opacity-80">
         {isStopwatch ? (timer.topic || "work").slice(0, 12) : timer.phase?.type === "break" ? "break" : timer.topic.slice(0, 12)}

@@ -18,6 +18,7 @@ import {
 } from "../../lib/pomo";
 import { Button } from "../ui/Button";
 import { Badge, Card, EmptyState, SectionTitle } from "../ui/Feedback";
+import { useConfirm } from "../ui/confirmContext";
 
 const RANGE_KEY = "unitrack:pomo:summaryRange";
 
@@ -52,9 +53,11 @@ export function SummaryView({
   clearAll: () => void | Promise<unknown>;
 }) {
   const today = useTodayLocal();
+  const confirm = useConfirm();
   const [range, setRange] = useState<StatsRange>(loadRange);
   const [debugOpen, setDebugOpen] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [cleaningSuspicious, setCleaningSuspicious] = useState(false);
 
   const rangeStart = useMemo(
     () => getRangeStart(range, today, sessions),
@@ -117,7 +120,13 @@ export function SummaryView({
   const suspicious = debugSessions.filter(isSuspicious);
 
   const handleDelete = async (id: string) => {
-    if (!confirm("Delete this session?")) return;
+    const ok = await confirm({
+      title: "Delete session?",
+      message: "This focus session will be permanently removed.",
+      confirmLabel: "Delete",
+      danger: true,
+    });
+    if (!ok) return;
     setBusyId(id);
     try {
       await removeSession(id);
@@ -127,16 +136,33 @@ export function SummaryView({
   };
 
   const handleDeleteSuspicious = async () => {
-    if (suspicious.length === 0) return;
-    if (!confirm(`Delete ${suspicious.length} suspicious session(s)?`)) return;
-    for (const session of suspicious) {
-      await removeSession(session._id);
+    if (suspicious.length === 0 || cleaningSuspicious) return;
+    const ok = await confirm({
+      title: `Delete ${suspicious.length} suspicious session${suspicious.length === 1 ? "" : "s"}?`,
+      message: "Sessions over 8 hours or with 0 minutes will be permanently removed.",
+      confirmLabel: "Delete",
+      danger: true,
+    });
+    if (!ok) return;
+    setCleaningSuspicious(true);
+    try {
+      for (const session of suspicious) {
+        await removeSession(session._id);
+      }
+    } finally {
+      setCleaningSuspicious(false);
     }
   };
 
   const handleClearAll = async () => {
     if (sessions.length === 0) return;
-    if (!confirm(`Delete ALL ${sessions.length} sessions? This cannot be undone.`)) return;
+    const ok = await confirm({
+      title: "Delete all focus sessions?",
+      message: `Delete ALL ${sessions.length} sessions? This cannot be undone.`,
+      confirmLabel: "Clear all",
+      danger: true,
+    });
+    if (!ok) return;
     await clearAll();
   };
 
