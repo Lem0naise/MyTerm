@@ -1,58 +1,39 @@
-import { useCallback, useMemo, useState, type ReactNode } from "react";
+import { lazy, Suspense, useCallback, useMemo, useState, type ReactNode } from "react";
 import { useTaskSpent } from "../../data/usePomoSessions";
 import { useTodos } from "../../data/useTodos";
-import { getTodayLocal } from "../../lib/date";
+import { useTodayLocal } from "../../hooks/useTodayLocal";
 import { isFocusToday } from "../../lib/tasks";
 import type { LinkedTodo, SubTask, Todo } from "../../lib/types";
 import type { StartableTask } from "../pomo/startForTask";
-import { TaskFocusModal } from "../todos/TaskFocusModal";
-import { TodoModal, type TodoFormValues } from "../todos/TodoModal";
+import type { TodoFormValues } from "../todos/TodoModal";
 import { useConfirm } from "../ui/confirmContext";
 import { TaskModalsContext } from "./taskModalsContext";
+
+const TodoModal = lazy(() =>
+  import("../todos/TodoModal").then((m) => ({ default: m.TodoModal })),
+);
+const TaskFocusModal = lazy(() =>
+  import("../todos/TaskFocusModal").then((m) => ({ default: m.TaskFocusModal })),
+);
 
 type EditorState =
   | { mode: "create" }
   | { mode: "edit"; todo: LinkedTodo }
   | null;
 
-/**
- * One host for the task editor and focus sheet, shared by every view. Keeping a
- * single modal instance avoids the previous three copies of create/edit wiring.
- */
-export function TaskModalsProvider({
-  children,
-  onStartPomo,
+function TaskEditorHost({
+  editor,
+  onClose,
 }: {
-  children: ReactNode;
-  onStartPomo?: (task: StartableTask) => void;
+  editor: NonNullable<EditorState>;
+  onClose: () => void;
 }) {
-  const [editor, setEditor] = useState<EditorState>(null);
-  const [focusId, setFocusId] = useState<string | null>(null);
-  const { todos, actions } = useTodos({ includeCompleted: true });
-  const spentByTask = useTaskSpent(todos);
-  const confirm = useConfirm();
-  const today = getTodayLocal();
+  const { actions } = useTodos({ includeCompleted: false });
 
-  const openCreateTask = useCallback(() => setEditor({ mode: "create" }), []);
-  const openEditTask = useCallback(
-    (todo: LinkedTodo) => setEditor({ mode: "edit", todo }),
-    [],
-  );
-  const openTaskFocus = useCallback((todo: Todo) => setFocusId(todo._id), []);
-
-  const api = useMemo(
-    () => ({ openCreateTask, openEditTask, openTaskFocus }),
-    [openCreateTask, openEditTask, openTaskFocus],
-  );
-
-  const focusTodo = focusId
-    ? (todos?.find((todo) => todo._id === focusId) ?? null)
-    : null;
-
-  const submitTodo = async (values: TodoFormValues) => {
+  const submitTodo = async (values: TodoFormValues): Promise<boolean> => {
     const isProject = values.category === "project";
-    if (editor?.mode === "edit") {
-      await actions.update(editor.todo._id, {
+    if (editor.mode === "edit") {
+      return actions.update(editor.todo._id, {
         title: values.title,
         description: values.description,
         dueDate: values.dueDate,
@@ -64,9 +45,8 @@ export function TaskModalsProvider({
         subTasks: isProject ? values.subTasks : [],
         manualProgress: isProject ? values.manualProgress : undefined,
       });
-      return;
     }
-    await actions.create({
+    return actions.create({
       title: values.title,
       description: values.description ?? undefined,
       dueDate: values.dueDate ?? undefined,
@@ -79,6 +59,37 @@ export function TaskModalsProvider({
       manualProgress: isProject ? values.manualProgress : undefined,
     });
   };
+
+  return (
+    <Suspense fallback={null}>
+      <TodoModal
+        key={editor.mode === "edit" ? editor.todo._id : "new"}
+        initial={editor.mode === "edit" ? editor.todo : undefined}
+        onClose={onClose}
+        onSubmit={submitTodo}
+      />
+    </Suspense>
+  );
+}
+
+function TaskFocusHost({
+  focusId,
+  onClose,
+  onEdit,
+  onStartPomo,
+}: {
+  focusId: string;
+  onClose: () => void;
+  onEdit: (todo: LinkedTodo) => void;
+  onStartPomo?: (task: StartableTask) => void;
+}) {
+  const { todos, actions } = useTodos({ includeCompleted: true });
+  const spentByTask = useTaskSpent(todos);
+  const confirm = useConfirm();
+  const today = useTodayLocal();
+
+  const focusTodo = todos?.find((todo) => todo._id === focusId) ?? null;
+  if (!focusTodo) return null;
 
   const toggleSubTask = (todo: Todo, subTaskId: string) => {
     if (!todo.subTasks) return;
@@ -99,7 +110,7 @@ export function TaskModalsProvider({
     });
     if (!ok) return;
     await actions.remove(todo._id);
-    setFocusId(null);
+    onClose();
   };
 
   const handleStartPomo = (todo: Todo) => {
@@ -108,57 +119,92 @@ export function TaskModalsProvider({
       title: todo.title,
       moduleName: todo.moduleName,
     });
-    setFocusId(null);
+    onClose();
   };
+
+  return (
+    <Suspense fallback={null}>
+      <TaskFocusModal
+        todo={focusTodo}
+        today={today}
+        spent={spentByTask.get(focusTodo._id)}
+        onClose={onClose}
+        onToggleDone={() => {
+          const wasCompleted = focusTodo.completed;
+          void actions.complete(focusTodo._id, !focusTodo.completed);
+          if (!wasCompleted) onClose();
+        }}
+        onEdit={() => {
+          onClose();
+          onEdit(focusTodo);
+        }}
+        onDelete={() => {
+          void deleteTodo(focusTodo);
+        }}
+        onToggleFocus={() =>
+          void actions.setFocus(
+            focusTodo._id,
+            isFocusToday(focusTodo, today) ? undefined : today,
+          )
+        }
+        onSnooze={(until) => void actions.snooze(focusTodo._id, until)}
+        onSubTaskToggle={(subTaskId) => toggleSubTask(focusTodo, subTaskId)}
+        onProgressChange={(value) =>
+          void actions.updateProgress(focusTodo._id, value)
+        }
+        onEstimateChange={(minutes) =>
+          void actions.setEstimate(focusTodo._id, minutes)
+        }
+        onStartPomo={
+          onStartPomo ? () => handleStartPomo(focusTodo) : undefined
+        }
+      />
+    </Suspense>
+  );
+}
+
+/**
+ * One host for the task editor and focus sheet, shared by every view. Keeping a
+ * single modal instance avoids the previous three copies of create/edit wiring,
+ * and mounting the modal hosts lazily avoids subscribing to all completed tasks
+ * and focus sessions at the app root when no modal is open.
+ */
+export function TaskModalsProvider({
+  children,
+  onStartPomo,
+}: {
+  children: ReactNode;
+  onStartPomo?: (task: StartableTask) => void;
+}) {
+  const [editor, setEditor] = useState<EditorState>(null);
+  const [focusId, setFocusId] = useState<string | null>(null);
+
+  const openCreateTask = useCallback(() => setEditor({ mode: "create" }), []);
+  const openEditTask = useCallback(
+    (todo: LinkedTodo) => setEditor({ mode: "edit", todo }),
+    [],
+  );
+  const openTaskFocus = useCallback((todo: Todo) => setFocusId(todo._id), []);
+
+  const api = useMemo(
+    () => ({ openCreateTask, openEditTask, openTaskFocus }),
+    [openCreateTask, openEditTask, openTaskFocus],
+  );
 
   return (
     <TaskModalsContext.Provider value={api}>
       {children}
 
       {editor && (
-        <TodoModal
-          key={editor.mode === "edit" ? editor.todo._id : "new"}
-          initial={editor.mode === "edit" ? editor.todo : undefined}
-          onClose={() => setEditor(null)}
-          onSubmit={submitTodo}
-        />
+        <TaskEditorHost editor={editor} onClose={() => setEditor(null)} />
       )}
 
-      {focusTodo && (
-        <TaskFocusModal
-          todo={focusTodo}
-          today={today}
-          spent={spentByTask.get(focusTodo._id)}
+      {focusId && (
+        <TaskFocusHost
+          focusId={focusId}
           onClose={() => setFocusId(null)}
-          onToggleDone={() => {
-            const wasCompleted = focusTodo.completed;
-            void actions.complete(focusTodo._id, !focusTodo.completed);
-            if (!wasCompleted) setFocusId(null);
-          }}
-          onEdit={() => {
-            setFocusId(null);
-            openEditTask(focusTodo);
-          }}
-          onDelete={() => {
-            void deleteTodo(focusTodo);
-          }}
-          onToggleFocus={() =>
-            void actions.setFocus(
-              focusTodo._id,
-              isFocusToday(focusTodo, today) ? undefined : today,
-            )
-          }
-          onSnooze={(until) => void actions.snooze(focusTodo._id, until)}
-          onSubTaskToggle={(subTaskId) => toggleSubTask(focusTodo, subTaskId)}
-          onProgressChange={(value) =>
-            void actions.updateProgress(focusTodo._id, value)
-          }
-          onEstimateChange={(minutes) =>
-            void actions.setEstimate(focusTodo._id, minutes)
-          }
-          onStartPomo={
-            onStartPomo ? () => handleStartPomo(focusTodo) : undefined
-          }
+          onEdit={openEditTask}
+          onStartPomo={onStartPomo}
         />
       )}
     </TaskModalsContext.Provider>

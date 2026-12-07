@@ -14,21 +14,14 @@ import {
 import { useGuestPomoSessions } from "./guestPomo";
 import { errorMessage, useToast } from "./toastContext";
 
-/**
- * Session data for both guest and signed-in mode. Saving is tolerant: a failed
- * write surfaces a toast instead of breaking the timer.
- */
-export function usePomoSessions() {
+/** Lightweight write-only hook so components like App don't subscribe to api.pomo.list. */
+export function useAddPomoSession(): AddSessionFn {
   const { isGuest } = useGuest();
   const guest = useGuestPomoSessions(isGuest);
-  const live = useQuery(api.pomo.list);
-  const cached = useLocalCache<PomoSession[]>("pomo:sessions", live);
   const addMutation = useMutation(api.pomo.add);
-  const removeMutation = useMutation(api.pomo.remove);
-  const clearAllMutation = useMutation(api.pomo.clearAll);
   const { push } = useToast();
 
-  const addSession = useCallback<AddSessionFn>(
+  return useCallback<AddSessionFn>(
     async (
       date: string,
       time: string,
@@ -58,6 +51,21 @@ export function usePomoSessions() {
     },
     [isGuest, guest.actions, addMutation, push],
   );
+}
+
+/**
+ * Session data for both guest and signed-in mode. Saving is tolerant: a failed
+ * write surfaces a toast instead of breaking the timer.
+ */
+export function usePomoSessions() {
+  const { isGuest } = useGuest();
+  const guest = useGuestPomoSessions(isGuest);
+  const live = useQuery(api.pomo.list, isGuest ? "skip" : {});
+  const cached = useLocalCache<PomoSession[]>("pomo:sessions", live);
+  const addSession = useAddPomoSession();
+  const removeMutation = useMutation(api.pomo.remove);
+  const clearAllMutation = useMutation(api.pomo.clearAll);
+  const { push } = useToast();
 
   const removeSession = useCallback(
     async (id: string) => {

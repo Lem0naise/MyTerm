@@ -101,12 +101,14 @@ async function assertOccurrenceOwned(
 async function syncLinkedOccurrence(
   ctx: MutationCtx,
   sourceOccurrenceId: Id<"occurrences"> | undefined,
+  todoId: Id<"todos">,
   userId: Id<"users">,
   completed: boolean,
 ) {
   if (!sourceOccurrenceId) return;
   const occ = await ctx.db.get(sourceOccurrenceId);
   if (!occ || occ.userId !== userId) return;
+  if (occ.todoId && occ.todoId !== todoId) return;
   await ctx.db.patch(sourceOccurrenceId, {
     status: completed ? "done" : "todo",
     completedAt: completed ? Date.now() : undefined,
@@ -272,7 +274,18 @@ export async function updateTodoForUser(
   if (args.dueDate !== undefined) patch.dueDate = optionalDate(args.dueDate, "due date");
   if (args.highPriority !== undefined) patch.highPriority = args.highPriority;
   if (args.category !== undefined) patch.category = args.category ?? undefined;
-  if (args.subTasks !== undefined) patch.subTasks = args.subTasks;
+  let completionChanged: boolean | null = null;
+  if (args.subTasks !== undefined) {
+    patch.subTasks = args.subTasks;
+    if (args.subTasks.length > 0) {
+      const allDone = args.subTasks.every((s) => s.done);
+      if (allDone !== todo.completed) {
+        patch.completed = allDone;
+        patch.completedAt = allDone ? (todo.completedAt ?? Date.now()) : undefined;
+        completionChanged = allDone;
+      }
+    }
+  }
   if (args.manualProgress !== undefined) {
     patch.manualProgress = clampProgress(args.manualProgress);
   }
@@ -283,9 +296,15 @@ export async function updateTodoForUser(
     patch.focusDate = optionalDate(args.focusDate, "focus date");
     if (args.focusDate === null) patch.focusOrder = undefined;
   }
-  if (args.focusOrder !== undefined) patch.focusOrder = args.focusOrder;
+  if (args.focusOrder !== undefined && Number.isFinite(args.focusOrder)) {
+    patch.focusOrder = Math.round(args.focusOrder);
+  }
   if (args.snoozedUntil !== undefined) {
     patch.snoozedUntil = optionalDate(args.snoozedUntil, "snooze date");
+    if (args.snoozedUntil) {
+      patch.focusDate = undefined;
+      patch.focusOrder = undefined;
+    }
   }
   if (args.linkedEventId !== undefined) {
     if (args.linkedEventId) {
@@ -302,12 +321,21 @@ export async function updateTodoForUser(
     } else {
       patch.moduleId = undefined;
     }
-  } else if (args.title !== undefined) {
+  } else if (args.title !== undefined && !todo.moduleId) {
     const matched = await matchModuleByTitle(ctx, userId, args.title.trim());
     if (matched) patch.moduleId = matched;
   }
 
   if (Object.keys(patch).length > 0) await ctx.db.patch(args.id, patch);
+  if (completionChanged !== null) {
+    await syncLinkedOccurrence(
+      ctx,
+      todo.sourceOccurrenceId,
+      args.id,
+      userId,
+      completionChanged,
+    );
+  }
 }
 
 export async function completeTodoForUser(
@@ -321,7 +349,7 @@ export async function completeTodoForUser(
     completed: args.completed,
     completedAt: args.completed ? Date.now() : undefined,
   });
-  await syncLinkedOccurrence(ctx, todo.sourceOccurrenceId, userId, args.completed);
+  await syncLinkedOccurrence(ctx, todo.sourceOccurrenceId, args.id, userId, args.completed);
 }
 
 export async function removeTodoForUser(
@@ -342,13 +370,24 @@ export async function updateSubTasksForUser(
 ) {
   const todo = await ctx.db.get(args.id);
   if (!todo || todo.userId !== userId) throw new Error("Not found");
-  const allDone = args.subTasks.length > 0 && args.subTasks.every((s) => s.done);
+  const nextCompleted =
+    args.subTasks.length > 0
+      ? args.subTasks.every((s) => s.done)
+      : todo.completed;
   await ctx.db.patch(args.id, {
     subTasks: args.subTasks,
-    completed: allDone,
-    completedAt: allDone ? Date.now() : undefined,
+    completed: nextCompleted,
+    completedAt: nextCompleted ? (todo.completedAt ?? Date.now()) : undefined,
   });
-  await syncLinkedOccurrence(ctx, todo.sourceOccurrenceId, userId, allDone);
+  if (nextCompleted !== todo.completed) {
+    await syncLinkedOccurrence(
+      ctx,
+      todo.sourceOccurrenceId,
+      args.id,
+      userId,
+      nextCompleted,
+    );
+  }
 }
 
 export async function updateProgressForUser(
@@ -421,8 +460,10 @@ export async function snoozeTodoForUser(
 ) {
   const todo = await ctx.db.get(args.id);
   if (!todo || todo.userId !== userId) throw new Error("Not found");
+  const snoozedUntil = args.until ? optionalDate(args.until, "snooze date") : undefined;
   await ctx.db.patch(args.id, {
-    snoozedUntil: args.until ? optionalDate(args.until, "snooze date") : undefined,
+    snoozedUntil,
+    ...(snoozedUntil ? { focusDate: undefined, focusOrder: undefined } : {}),
   });
 }
 

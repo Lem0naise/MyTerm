@@ -11,8 +11,16 @@ export function GlobalHotkeys({ onTab }: { onTab: (tab: Tab) => void }) {
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
-      const tag = document.activeElement?.tagName;
-      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+      const active = document.activeElement;
+      const tag = active?.tagName;
+      if (
+        tag === "INPUT" ||
+        tag === "TEXTAREA" ||
+        tag === "SELECT" ||
+        (active instanceof HTMLElement && active.isContentEditable)
+      ) {
+        return;
+      }
       if (event.metaKey || event.ctrlKey || event.altKey) return;
       // Let dialogs own their keys (Escape/N while typing in a sheet).
       if (document.querySelector('[role="dialog"]')) return;

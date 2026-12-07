@@ -66,7 +66,7 @@ export function TodayView({
   const { events, loading } = useTimetableForDate(
     selectedDate,
     info.dayOfWeek,
-    !isGuest,
+    !isGuest && viewMode === "day",
   );
   const actions = useEventActions();
   const { openEditTask } = useTaskEditor();
@@ -140,7 +140,7 @@ export function TodayView({
   const doneCount = list.filter((e) => e.occurrence?.status === "done").length;
   const todoCount = list.filter((e) => e.occurrence?.status === "todo").length;
   const skippedCount = list.filter((e) => e.occurrence?.status === "skipped").length;
-  const remaining = list.length - doneCount - skippedCount;
+  const remaining = Math.max(0, list.length - doneCount - skippedCount - todoCount);
 
   const eventCardProps = (event: TimetableEvent, date: string) => ({
     event,
@@ -183,30 +183,42 @@ export function TodayView({
           </span>
         }
         actions={
-          <div className="flex rounded-lg bg-cream-100 p-1">
-            {(["day", "week"] as const).map((mode) => (
+          <div className="flex items-center gap-2">
+            {!isToday && (
               <button
-                key={mode}
                 type="button"
-                aria-pressed={viewMode === mode}
-                onClick={() => setViewMode(mode)}
-                className={`rounded-md px-3 py-1 text-xs font-bold transition-all ${
-                  viewMode === mode
-                    ? "bg-white text-stone-700 shadow-sm"
-                    : "text-stone-400 hover:text-stone-600"
-                }`}
+                onClick={() => setPickedDate(null)}
+                className="rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1 text-xs font-bold text-rose-500 transition-colors hover:bg-rose-100"
               >
-                {mode === "day" ? "List" : "Week"}
+                Today
               </button>
-            ))}
+            )}
+            <div className="flex rounded-lg bg-cream-100 p-1">
+              {(["day", "week"] as const).map((mode) => (
+                <button
+                  key={mode}
+                  type="button"
+                  aria-pressed={viewMode === mode}
+                  onClick={() => setViewMode(mode)}
+                  className={`rounded-md px-3 py-1 text-xs font-bold transition-all ${
+                    viewMode === mode
+                      ? "bg-white text-stone-700 shadow-sm"
+                      : "text-stone-400 hover:text-stone-600"
+                  }`}
+                >
+                  {mode === "day" ? "List" : "Week"}
+                </button>
+              ))}
+            </div>
           </div>
         }
       />
 
       {viewMode === "week" ? (
         <div className="overflow-x-auto pb-4">
-          <div className="relative flex min-w-[700px] rounded-xl border border-cream-200 bg-white">
+          <div className="relative flex min-w-[700px] overflow-hidden rounded-xl border border-cream-200 bg-white">
             <div className="w-12 flex-shrink-0 border-r border-cream-100">
+              <div className="h-10 border-b border-cream-200 bg-cream-50/60" />
               {Array.from({ length: 15 }, (_, i) => i + 8).map((hour) => (
                 <div key={hour} className="relative h-[56px] border-b border-cream-50">
                   <span className="absolute -top-2 left-0 right-0 mx-1 bg-white text-center text-[9px] font-bold text-stone-400">
@@ -220,7 +232,9 @@ export function TodayView({
                 key={day.date}
                 day={day}
                 todayStr={todayStr}
+                isSelected={day.date === selectedDate}
                 currentTime={currentTime}
+                onSelectDay={(date) => setPickedDate(date === todayStr ? null : date)}
                 onSelectEvent={(event) => setSelectedEvent({ event, date: day.date })}
               />
             ))}

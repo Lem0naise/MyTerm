@@ -117,18 +117,18 @@ http.route({
     const payload = { ...args, userId: userId as Id<"users"> };
 
     try {
-      if (op in QUERY_OPS) {
+      if (Object.prototype.hasOwnProperty.call(QUERY_OPS, op)) {
         const ref = QUERY_OPS[op as keyof typeof QUERY_OPS];
         // Payload is validated at runtime by Convex's internalQuery arg validators.
         const result = await ctx.runQuery(ref, payload as never);
         return jsonResponse({ ok: true, result });
       }
-      if (op in MUTATION_OPS) {
+      if (Object.prototype.hasOwnProperty.call(MUTATION_OPS, op)) {
         const ref = MUTATION_OPS[op as keyof typeof MUTATION_OPS];
         const result = await ctx.runMutation(ref, payload as never);
         return jsonResponse({ ok: true, result });
       }
-      if (op in ACTION_OPS) {
+      if (Object.prototype.hasOwnProperty.call(ACTION_OPS, op)) {
         const ref = ACTION_OPS[op as keyof typeof ACTION_OPS];
         const result = await ctx.runAction(ref, payload as never);
         return jsonResponse({ ok: true, result });

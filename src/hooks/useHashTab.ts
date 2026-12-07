@@ -19,7 +19,8 @@ const TAB_TO_HASH: Record<Tab, string> = {
 
 function readHash(): Tab {
   const hash = window.location.hash.replace(/^#\/?/, "").split("?")[0];
-  return HASH_TO_TAB[hash] ?? "combined";
+  const segment = hash.split("/")[0];
+  return HASH_TO_TAB[segment] ?? "combined";
 }
 
 /** Tiny hash router so tabs survive refresh and browser back/forward works. */

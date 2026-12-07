@@ -40,6 +40,7 @@ export function Auth({ onContinueAsGuest }: { onContinueAsGuest: () => void }) {
         <div className="bg-white rounded-2xl border border-cream-200 p-5 shadow-sm">
           <div className="flex rounded-lg bg-cream-100 p-1 mb-5">
             <button
+              type="button"
               onClick={() => { setMode("signin"); setError(null); }}
               className={`flex-1 py-1.5 text-sm font-bold rounded-md transition-colors ${
                 mode === "signin"
@@ -50,6 +51,7 @@ export function Auth({ onContinueAsGuest }: { onContinueAsGuest: () => void }) {
               Sign in
             </button>
             <button
+              type="button"
               onClick={() => { setMode("signup"); setError(null); }}
               className={`flex-1 py-1.5 text-sm font-bold rounded-md transition-colors ${
                 mode === "signup"
@@ -64,11 +66,13 @@ export function Auth({ onContinueAsGuest }: { onContinueAsGuest: () => void }) {
           <form onSubmit={handleSubmit} className="space-y-3.5">
             {mode === "signup" && (
               <div>
-                <label className="block text-xs font-bold text-stone-500 mb-1">
+                <label htmlFor="auth-name" className="block text-xs font-bold text-stone-500 mb-1">
                   Name
                 </label>
                 <input
+                  id="auth-name"
                   type="text"
+                  autoComplete="name"
                   value={name}
                   onChange={(e) => setName(e.target.value)}
                   required={mode === "signup"}
@@ -78,11 +82,13 @@ export function Auth({ onContinueAsGuest }: { onContinueAsGuest: () => void }) {
               </div>
             )}
             <div>
-              <label className="block text-xs font-bold text-stone-500 mb-1">
+              <label htmlFor="auth-email" className="block text-xs font-bold text-stone-500 mb-1">
                 Email
               </label>
               <input
+                id="auth-email"
                 type="email"
+                autoComplete="email"
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
                 required
@@ -91,11 +97,13 @@ export function Auth({ onContinueAsGuest }: { onContinueAsGuest: () => void }) {
               />
             </div>
             <div>
-              <label className="block text-xs font-bold text-stone-500 mb-1">
+              <label htmlFor="auth-password" className="block text-xs font-bold text-stone-500 mb-1">
                 Password
               </label>
               <input
+                id="auth-password"
                 type="password"
+                autoComplete={mode === "signup" ? "new-password" : "current-password"}
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 required
@@ -105,7 +113,7 @@ export function Auth({ onContinueAsGuest }: { onContinueAsGuest: () => void }) {
             </div>
 
             {error && (
-              <p className="text-sm text-rose-500 bg-rose-50 px-3 py-2 rounded-lg">
+              <p role="alert" className="text-sm text-rose-500 bg-rose-50 px-3 py-2 rounded-lg">
                 {error}
               </p>
             )}
@@ -125,6 +133,7 @@ export function Auth({ onContinueAsGuest }: { onContinueAsGuest: () => void }) {
 
           <div className="mt-5 pt-4 border-t border-cream-200 text-center">
             <button
+              type="button"
               onClick={onContinueAsGuest}
               className="text-xs font-bold text-stone-400 hover:text-stone-600 transition-colors"
             >

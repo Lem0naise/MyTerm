@@ -3,7 +3,7 @@ import type { MutationCtx, QueryCtx } from "./_generated/server";
 import type { Id } from "./_generated/dataModel";
 import { v } from "convex/values";
 import { getAuthUserId } from "@convex-dev/auth/server";
-import { matchModuleByTitle } from "./moduleMatcher";
+import { matchModuleFromList } from "./moduleMatcher";
 import { assertSafePatterns } from "./lib/patterns";
 
 export async function listModulesForUser(ctx: QueryCtx, userId: Id<"users">) {
@@ -107,35 +107,44 @@ export async function autoAssignModulesForUser(
 ) {
   let assigned = 0;
 
-  const events = await ctx.db
-    .query("timetableEvents")
-    .withIndex("by_user", (q) => q.eq("userId", userId))
-    .collect();
+  const [modules, events, todos] = await Promise.all([
+    ctx.db
+      .query("modules")
+      .withIndex("by_user", (q) => q.eq("userId", userId))
+      .collect(),
+    ctx.db
+      .query("timetableEvents")
+      .withIndex("by_user", (q) => q.eq("userId", userId))
+      .collect(),
+    ctx.db
+      .query("todos")
+      .withIndex("by_user", (q) => q.eq("userId", userId))
+      .collect(),
+  ]);
+
+  const eventModuleById = new Map<Id<"timetableEvents">, Id<"modules"> | undefined>();
 
   for (const event of events) {
-    const matchedId = await matchModuleByTitle(ctx, userId, event.title);
+    const matchedId = matchModuleFromList(modules, event.title);
+    const effectiveModuleId = matchedId ?? event.moduleId;
+    eventModuleById.set(event._id, effectiveModuleId);
     if (matchedId && event.moduleId !== matchedId) {
       await ctx.db.patch(event._id, { moduleId: matchedId });
       assigned++;
     }
   }
 
-  const todos = await ctx.db
-    .query("todos")
-    .withIndex("by_user", (q) => q.eq("userId", userId))
-    .collect();
-
   for (const todo of todos) {
     if (todo.moduleId) continue;
     if (todo.linkedEventId) {
-      const parentEvent = await ctx.db.get(todo.linkedEventId);
-      if (parentEvent?.moduleId) {
-        await ctx.db.patch(todo._id, { moduleId: parentEvent.moduleId });
+      const parentModuleId = eventModuleById.get(todo.linkedEventId);
+      if (parentModuleId) {
+        await ctx.db.patch(todo._id, { moduleId: parentModuleId });
         assigned++;
         continue;
       }
     }
-    const matchedId = await matchModuleByTitle(ctx, userId, todo.title);
+    const matchedId = matchModuleFromList(modules, todo.title);
     if (matchedId) {
       await ctx.db.patch(todo._id, { moduleId: matchedId });
       assigned++;

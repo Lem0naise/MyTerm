@@ -66,11 +66,14 @@ async function createCatchupTodo(
   date: string,
   today: string,
   occurrenceId: Id<"occurrences">,
-  options: { highPriority?: boolean; dueDate?: string } = {},
+  options: { highPriority?: boolean; dueDate?: string; moduleName?: string } = {},
 ): Promise<Id<"todos">> {
-  const moduleName = event.moduleId
-    ? (await ctx.db.get(event.moduleId))?.name
-    : undefined;
+  const moduleName =
+    options.moduleName !== undefined
+      ? options.moduleName
+      : event.moduleId
+        ? (await ctx.db.get(event.moduleId))?.name
+        : undefined;
   const dueDate =
     options.dueDate && isYmd(options.dueDate)
       ? options.dueDate
@@ -250,16 +253,29 @@ export async function processMissedEventsForUser(
   requireDate(args.today);
   const days = normalizeLookbackDays(args.lookbackDays);
 
-  const ignoredItems = await ctx.db
-    .query("ignoredEventTitles")
-    .withIndex("by_user", (q) => q.eq("userId", userId))
-    .collect();
+  const [ignoredItems, events, allOccurrences, modules] = await Promise.all([
+    ctx.db
+      .query("ignoredEventTitles")
+      .withIndex("by_user", (q) => q.eq("userId", userId))
+      .collect(),
+    ctx.db
+      .query("timetableEvents")
+      .withIndex("by_user", (q) => q.eq("userId", userId))
+      .collect(),
+    ctx.db
+      .query("occurrences")
+      .withIndex("by_user_date", (q) => q.eq("userId", userId).lt("date", args.today))
+      .collect(),
+    ctx.db
+      .query("modules")
+      .withIndex("by_user", (q) => q.eq("userId", userId))
+      .collect(),
+  ]);
   const ignoredSet = new Set(ignoredItems.map((i) => i.title.toLowerCase()));
-
-  const events = await ctx.db
-    .query("timetableEvents")
-    .withIndex("by_user", (q) => q.eq("userId", userId))
-    .collect();
+  const moduleNameById = new Map(modules.map((m) => [m._id, m.name]));
+  const occurrenceByKey = new Map(
+    allOccurrences.map((occ) => [`${occ.eventId}:${occ.date}`, occ]),
+  );
 
   let created = 0;
 
@@ -270,7 +286,7 @@ export async function processMissedEventsForUser(
     if (dates.length === 0) continue;
 
     for (const date of dates) {
-      const existing = await findOccurrence(ctx, userId, event._id, date);
+      const existing = occurrenceByKey.get(`${event._id}:${date}`) ?? null;
       if (existing) {
         const linkedTodo = await getLinkedTodo(ctx, userId, existing);
         if (existing.status === "todo" && !linkedTodo) {
@@ -309,6 +325,9 @@ export async function processMissedEventsForUser(
         date,
         args.today,
         occurrenceId,
+        {
+          moduleName: event.moduleId ? moduleNameById.get(event.moduleId) : undefined,
+        },
       );
       await ctx.db.patch(occurrenceId, {
         status: "todo",

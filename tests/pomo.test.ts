@@ -1,4 +1,6 @@
 import { describe, expect, it } from "vitest";
+import { formatClock } from "../src/lib/duration";
+import { PomoTimer } from "../src/components/pomo/PomoTimer";
 import {
   getCurrentStreak,
   getDailyTotals,
@@ -192,5 +194,38 @@ describe("range statistics", () => {
       session({ _id: "c", date: "2026-03-11", minutes: 60 }),
     ];
     expect(getTodayTotal(sessions, TODAY)).toBe(30);
+  });
+});
+
+describe("formatClock and PomoTimer", () => {
+  it("formats MM:SS under an hour and H:MM:SS at or above an hour", () => {
+    expect(formatClock(-5)).toBe("00:00");
+    expect(formatClock(0)).toBe("00:00");
+    expect(formatClock(65)).toBe("01:05");
+    expect(formatClock(3600)).toBe("1:00:00");
+    expect(formatClock(3661)).toBe("1:01:01");
+  });
+
+  it("ignores accidental starts shorter than 30 seconds and clears pausedTime on resume", () => {
+    const timer = new PomoTimer();
+    timer.initStopwatch("Maths", "Problem set");
+    timer.startTime = new Date(Date.now() - 5_000);
+    expect(timer.stop()).toBe(0);
+    expect(timer.getCompletedWorkMinutes()).toBe(0);
+
+    timer.initStopwatch("Maths", "Problem set");
+    timer.startTime = new Date(Date.now() - 90_000);
+    timer.pause();
+    expect(timer.pausedTime).not.toBeNull();
+    timer.resume();
+    expect(timer.pausedTime).toBeNull();
+    expect(timer.stop()).toBeGreaterThanOrEqual(1);
+  });
+
+  it("clamps negative elapsed seconds on clock skew", () => {
+    const timer = new PomoTimer();
+    timer.initStopwatch("Maths", "Problem set");
+    timer.startTime = new Date(Date.now() + 60_000);
+    expect(timer.getElapsedSeconds()).toBe(0);
   });
 });

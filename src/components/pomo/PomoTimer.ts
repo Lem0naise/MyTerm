@@ -159,6 +159,7 @@ export class PomoTimer {
       this.startTime = new Date(this.startTime.getTime() + pauseDuration);
     }
     this.isPaused = false;
+    this.pausedTime = null;
   }
 
   stop(): number {
@@ -171,8 +172,12 @@ export class PomoTimer {
       if (this.isPaused && this.pausedTime) {
         elapsedMs -= now - this.pausedTime.getTime();
       }
-      mins = Math.max(1, Math.round(elapsedMs / 1000 / 60));
-      if (this.mode === "stopwatch" ? this.subMode === "work" : this.phase?.type === "work") {
+      // Ignore accidental starts shorter than 30 seconds.
+      mins = elapsedMs >= 30_000 ? Math.max(1, Math.round(elapsedMs / 1000 / 60)) : 0;
+      if (
+        mins > 0 &&
+        (this.mode === "stopwatch" ? this.subMode === "work" : this.phase?.type === "work")
+      ) {
         this.totalWorkMinutes += mins;
       }
       this.lastElapsedMins = mins;
@@ -242,7 +247,7 @@ export class PomoTimer {
     const base = this.isPaused && this.pausedTime
       ? this.pausedTime.getTime() - this.startTime.getTime()
       : new Date().getTime() - this.startTime.getTime();
-    return Math.floor(base / 1000);
+    return Math.max(0, Math.floor(base / 1000));
   }
 
   /** Multi-ring progress: each entry is { progress: 0-100 } for a 30-min block */

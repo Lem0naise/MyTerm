@@ -31,13 +31,22 @@ export class ErrorBoundary extends Component<Props, State> {
             Your data is safe. Reload the page to keep going.
           </p>
         </div>
-        <button
-          type="button"
-          onClick={() => window.location.reload()}
-          className="rounded-xl bg-rose-400 px-5 py-2 text-sm font-bold text-white transition-colors hover:bg-rose-500"
-        >
-          Reload
-        </button>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => this.setState({ hasError: false })}
+            className="rounded-xl border border-cream-200 bg-white px-5 py-2 text-sm font-bold text-stone-600 transition-colors hover:bg-cream-50"
+          >
+            Try again
+          </button>
+          <button
+            type="button"
+            onClick={() => window.location.reload()}
+            className="rounded-xl bg-rose-400 px-5 py-2 text-sm font-bold text-white transition-colors hover:bg-rose-500"
+          >
+            Reload
+          </button>
+        </div>
       </div>
     );
   }

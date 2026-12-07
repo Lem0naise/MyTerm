@@ -1,5 +1,27 @@
 import type { ReactNode } from "react";
 
+function trimTrailingPunctuation(raw: string): string {
+  let result = raw;
+  while (result.length > 0) {
+    const last = result[result.length - 1];
+    if (",.!?;:".includes(last)) {
+      result = result.slice(0, -1);
+      continue;
+    }
+    if (last === ")") {
+      // Keep balanced parentheses (e.g. Wikipedia URLs like Foo_(bar)).
+      const opens = (result.match(/\(/g) ?? []).length;
+      const closes = (result.match(/\)/g) ?? []).length;
+      if (closes > opens) {
+        result = result.slice(0, -1);
+        continue;
+      }
+    }
+    break;
+  }
+  return result;
+}
+
 /** Linkify http(s)/www URLs inside user notes. */
 export function renderLinkedText(text: string): ReactNode[] {
   const urlRegex = /((?:https?:\/\/|www\.)\S+)/gi;
@@ -9,27 +31,42 @@ export function renderLinkedText(text: string): ReactNode[] {
   for (const match of text.matchAll(urlRegex)) {
     const rawMatch = match[0];
     const matchIndex = match.index ?? 0;
-    const trimmedMatch = rawMatch.replace(/[),.!?]+$/, "");
+    const trimmedMatch = trimTrailingPunctuation(rawMatch);
     const trailingText = rawMatch.slice(trimmedMatch.length);
 
     if (matchIndex > lastIndex) {
       parts.push(text.slice(lastIndex, matchIndex));
     }
 
-    const href = trimmedMatch.startsWith("www.")
+    const href = /^www\./i.test(trimmedMatch)
       ? `https://${trimmedMatch}`
       : trimmedMatch;
-    parts.push(
-      <a
-        key={`${trimmedMatch}-${matchIndex}`}
-        href={href}
-        target="_blank"
-        rel="noreferrer noopener"
-        className="text-rose-500 underline underline-offset-2 hover:text-rose-600"
-      >
-        {trimmedMatch}
-      </a>,
-    );
+
+    let valid = false;
+    try {
+      const parsed = new URL(href);
+      valid =
+        (parsed.protocol === "http:" || parsed.protocol === "https:") &&
+        parsed.hostname.includes(".");
+    } catch {
+      valid = false;
+    }
+
+    if (valid) {
+      parts.push(
+        <a
+          key={`${trimmedMatch}-${matchIndex}`}
+          href={href}
+          target="_blank"
+          rel="noreferrer noopener"
+          className="text-rose-500 underline underline-offset-2 hover:text-rose-600"
+        >
+          {trimmedMatch}
+        </a>,
+      );
+    } else {
+      parts.push(trimmedMatch);
+    }
 
     if (trailingText) parts.push(trailingText);
     lastIndex = matchIndex + rawMatch.length;

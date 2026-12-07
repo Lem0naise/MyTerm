@@ -54,7 +54,7 @@ export class PersistentStore<T> {
 
     if (typeof window !== "undefined") {
       window.addEventListener("storage", (event) => {
-        if (event.key !== this.key) return;
+        if (event.key !== null && event.key !== this.key) return;
         this.value = this.read() ?? fallback;
         this.emit();
       });

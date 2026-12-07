@@ -9,11 +9,16 @@ export function useTodayLocal(): string {
   const [today, setToday] = useState(getTodayLocal);
 
   useEffect(() => {
-    const id = setInterval(() => {
+    const sync = () => {
       const next = getTodayLocal();
       setToday((previous) => (previous === next ? previous : next));
-    }, 60_000);
-    return () => clearInterval(id);
+    };
+    const id = setInterval(sync, 60_000);
+    document.addEventListener("visibilitychange", sync);
+    return () => {
+      clearInterval(id);
+      document.removeEventListener("visibilitychange", sync);
+    };
   }, []);
 
   return today;

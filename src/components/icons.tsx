@@ -156,6 +156,34 @@ export function ChevronRightIcon({ className = "w-4 h-4" }: IconProps) {
   );
 }
 
+export function ChevronDownIcon({ className = "w-4 h-4" }: IconProps) {
+  return (
+    <Svg className={className} strokeWidth={2.5}>
+      <path d="M6 9l6 6 6-6" />
+    </Svg>
+  );
+}
+
+export function StarIcon({
+  filled,
+  className = "w-3.5 h-3.5",
+}: IconProps & { filled?: boolean }) {
+  return (
+    <svg
+      className={className}
+      fill={filled ? "currentColor" : "none"}
+      viewBox="0 0 24 24"
+      stroke="currentColor"
+      strokeWidth={2}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z" />
+    </svg>
+  );
+}
+
 export function CalendarIcon({ className = "w-4 h-4" }: IconProps) {
   return (
     <Svg className={className}>

@@ -1,6 +1,7 @@
 import { useEffect } from "react";
 import { BrandMark, BrandWordmark } from "./Brand";
 import { APP_NAME } from "../lib/brand";
+import { getTabDocumentTitle, TAB_LABELS, type Tab } from "../lib/tabs";
 import {
   CalendarIcon,
   HomeIcon,
@@ -9,15 +10,7 @@ import {
   TimerIcon,
 } from "./icons";
 
-export type Tab = "combined" | "today" | "todos" | "focus" | "settings";
-
-const TAB_LABELS: Record<Tab, string> = {
-  combined: "Home",
-  today: "Schedule",
-  todos: "Tasks",
-  focus: "Focus",
-  settings: "Settings",
-};
+export type { Tab };
 
 const TAB_ICONS = {
   combined: HomeIcon,
@@ -30,16 +23,20 @@ const TAB_ICONS = {
 interface Props {
   activeTab: Tab;
   onTabChange: (tab: Tab) => void;
+  onPrefetchTab?: (tab: Tab) => void;
   todoBadge?: number;
   hideBottomNav?: boolean;
 }
 
-export function Nav({ activeTab, onTabChange, todoBadge, hideBottomNav = false }: Props) {
+export function Nav({
+  activeTab,
+  onTabChange,
+  onPrefetchTab,
+  todoBadge,
+  hideBottomNav = false,
+}: Props) {
   useEffect(() => {
-    document.title =
-      activeTab === "combined"
-        ? APP_NAME
-        : `${TAB_LABELS[activeTab]} · ${APP_NAME}`;
+    document.title = getTabDocumentTitle(activeTab);
   }, [activeTab]);
 
   const tabs: { id: Tab; shortcut: string }[] = [
@@ -82,7 +79,10 @@ export function Nav({ activeTab, onTabChange, todoBadge, hideBottomNav = false }
         </button>
       </header>
 
-      <nav className="group fixed bottom-0 left-0 top-0 z-30 hidden w-14 flex-col gap-1 overflow-hidden border-r border-cream-200 bg-cream pt-4 transition-all duration-200 hover:w-52 sm:flex">
+      <nav
+        aria-label="Primary navigation"
+        className="group fixed bottom-0 left-0 top-0 z-30 hidden w-14 flex-col gap-1 overflow-hidden border-r border-cream-200 bg-cream pt-4 transition-all duration-200 hover:w-52 focus-within:w-52 sm:flex"
+      >
         <button
           type="button"
           onClick={() => onTabChange("combined")}
@@ -91,7 +91,7 @@ export function Nav({ activeTab, onTabChange, todoBadge, hideBottomNav = false }
           className="mb-4 flex flex-shrink-0 items-center gap-2.5 px-3 text-left"
         >
           <BrandMark className="h-8 w-8 flex-shrink-0" />
-          <span className="whitespace-nowrap opacity-0 transition-opacity duration-150 group-hover:opacity-100">
+          <span className="whitespace-nowrap opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-within:opacity-100">
             <BrandWordmark className="text-2xl" />
           </span>
         </button>
@@ -104,6 +104,8 @@ export function Nav({ activeTab, onTabChange, todoBadge, hideBottomNav = false }
               key={tab.id}
               type="button"
               onClick={() => onTabChange(tab.id)}
+              onMouseEnter={() => onPrefetchTab?.(tab.id)}
+              onFocus={() => onPrefetchTab?.(tab.id)}
               aria-current={active ? "page" : undefined}
               title={`${TAB_LABELS[tab.id]} (${tab.shortcut})`}
               className={`relative mx-2 flex flex-shrink-0 items-center gap-3 rounded-xl px-2 py-2.5 transition-all ${
@@ -116,7 +118,7 @@ export function Nav({ activeTab, onTabChange, todoBadge, hideBottomNav = false }
                 <Icon />
               </span>
               <span
-                className={`whitespace-nowrap text-sm font-medium opacity-0 transition-opacity duration-150 group-hover:opacity-100 ${
+                className={`whitespace-nowrap text-sm font-medium opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-within:opacity-100 ${
                   active ? "text-rose-500" : ""
                 }`}
               >
@@ -131,7 +133,8 @@ export function Nav({ activeTab, onTabChange, todoBadge, hideBottomNav = false }
       </nav>
 
       <nav
-        className={`fixed bottom-0 left-0 right-0 z-30 border-t border-cream-200 bg-cream sm:hidden ${
+        aria-label="Primary navigation"
+        className={`fixed bottom-0 left-0 right-0 z-30 border-t border-cream-200 bg-cream pb-[env(safe-area-inset-bottom)] sm:hidden ${
           hideBottomNav ? "hidden" : ""
         }`}
       >

@@ -1,11 +1,41 @@
+import { useSyncExternalStore } from "react";
 import { PomoTimer } from "./PomoTimer";
 import type { CycleBlock } from "../../lib/pomo";
+import { unlockAudio } from "./sound";
 
 let instance: PomoTimer | null = null;
+let hasRestored = false;
 
 export let lastCompletedInfo: { mins: number; topic: string } = { mins: 0, topic: "" };
 
 export const PERSIST_KEY = "unitrack:pomo:timer";
+
+// External pub/sub so only timer-aware UI (PomoView, FloatingPomo, SplashHost)
+// re-renders on ticks instead of the entire App tree.
+let tickVersion = 0;
+const tickListeners = new Set<() => void>();
+
+export function notifyTimerChange(): void {
+  tickVersion += 1;
+  for (const listener of tickListeners) {
+    listener();
+  }
+}
+
+function subscribeTimerTick(listener: () => void): () => void {
+  tickListeners.add(listener);
+  return () => {
+    tickListeners.delete(listener);
+  };
+}
+
+function getTimerTick(): number {
+  return tickVersion;
+}
+
+export function useTimerTick(): number {
+  return useSyncExternalStore(subscribeTimerTick, getTimerTick, getTimerTick);
+}
 
 interface PersistedTimer {
   mode: "timer" | "stopwatch";
@@ -25,6 +55,22 @@ interface PersistedTimer {
   splashLabel?: string;
 }
 
+function safeRemovePersisted(): void {
+  try {
+    localStorage.removeItem(PERSIST_KEY);
+  } catch {
+    // Ignore storage failures (private browsing / quota).
+  }
+}
+
+function safeSetPersisted(value: string): void {
+  try {
+    localStorage.setItem(PERSIST_KEY, value);
+  } catch {
+    // Ignore storage failures.
+  }
+}
+
 /**
  * Listen for timer state written by other tabs. Fires only in tabs other than
  * the one that wrote the change (per the StorageEvent spec). Passes the new raw
@@ -34,8 +80,8 @@ export function subscribeToTimerChanges(
   handler: (raw: string | null) => void,
 ): () => void {
   const listener = (e: StorageEvent) => {
-    if (e.key !== PERSIST_KEY) return;
-    handler(e.newValue);
+    if (e.key !== null && e.key !== PERSIST_KEY) return;
+    handler(e.key === null ? null : e.newValue);
   };
   window.addEventListener("storage", listener);
   return () => window.removeEventListener("storage", listener);
@@ -43,7 +89,8 @@ export function subscribeToTimerChanges(
 
 export function persist() {
   if (!instance || (!instance.isRunning && !instance.isInSplash())) {
-    localStorage.removeItem(PERSIST_KEY);
+    safeRemovePersisted();
+    notifyTimerChange();
     return;
   }
   const data: PersistedTimer = {
@@ -72,20 +119,26 @@ export function persist() {
     data.phaseEndTime = instance.endTime?.getTime() ?? undefined;
     data.phaseDuration = instance.duration;
   }
-  localStorage.setItem(PERSIST_KEY, JSON.stringify(data));
+  safeSetPersisted(JSON.stringify(data));
+  notifyTimerChange();
 }
 
 export function restoreTimer(): PomoTimer | null {
+  hasRestored = true;
   try {
     const raw = localStorage.getItem(PERSIST_KEY);
     if (!raw) return null;
     const data: PersistedTimer = JSON.parse(raw);
-    if (!data.mode) return null;
+    if (data.mode !== "timer" && data.mode !== "stopwatch") return null;
 
     const timer = new PomoTimer();
-    timer.totalWorkMinutes = data.totalWorkMinutes;
+    timer.totalWorkMinutes = data.totalWorkMinutes || 0;
 
-    if (data.mode === "timer" && data.blocks) {
+    if (data.mode === "timer") {
+      if (!Array.isArray(data.blocks) || data.blocks.length === 0) {
+        safeRemovePersisted();
+        return null;
+      }
       timer.initCycleWithBlocks(data.blocks as CycleBlock[]);
       // Fast-forward to current phase
       timer.currentPhaseIndex = data.currentPhaseIndex ?? 0;
@@ -115,18 +168,24 @@ export function restoreTimer(): PomoTimer | null {
     }
 
     instance = timer;
+    notifyTimerChange();
     return timer;
   } catch {
-    localStorage.removeItem(PERSIST_KEY);
+    safeRemovePersisted();
     return null;
   }
 }
 
 export function getTimerInstance(): PomoTimer | null {
+  if (!hasRestored && typeof window !== "undefined") {
+    restoreTimer();
+  }
   return instance;
 }
 
 export function startTimer(blocks: CycleBlock[]): PomoTimer {
+  hasRestored = true;
+  unlockAudio();
   instance = new PomoTimer();
   instance.initCycleWithBlocks(blocks);
   persist();
@@ -134,6 +193,8 @@ export function startTimer(blocks: CycleBlock[]): PomoTimer {
 }
 
 export function startStopwatch(topic: string, taskName: string, taskId?: string): PomoTimer {
+  hasRestored = true;
+  unlockAudio();
   instance = new PomoTimer();
   instance.initStopwatch(topic, taskName, taskId);
   persist();
@@ -141,16 +202,18 @@ export function startStopwatch(topic: string, taskName: string, taskId?: string)
 }
 
 export function stopTimer(): void {
+  hasRestored = true;
+  if (instance && instance.isRunning) {
+    instance.stop();
+  }
   lastCompletedInfo = {
     mins: instance?.getCompletedWorkMinutes() ?? 0,
     topic: instance?.topic ?? "",
   };
-  if (instance && instance.isRunning) {
-    instance.stop();
-  }
   cycleJustCompleted = true;
   instance = null;
-  localStorage.removeItem(PERSIST_KEY);
+  safeRemovePersisted();
+  notifyTimerChange();
 }
 
 let cycleJustCompleted = false;
@@ -163,6 +226,8 @@ export function consumeCycleCompleted(): boolean {
 }
 
 export function clearTimer(): void {
+  hasRestored = true;
   instance = null;
-  localStorage.removeItem(PERSIST_KEY);
+  safeRemovePersisted();
+  notifyTimerChange();
 }
