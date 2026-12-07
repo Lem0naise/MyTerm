@@ -45,16 +45,23 @@ export async function getEventsForDateForUser(
 ) {
   if (!isYmd(date)) throw new Error("Invalid date");
 
-  const ignoredItems = await ctx.db
-    .query("ignoredEventTitles")
-    .withIndex("by_user", (q) => q.eq("userId", userId))
-    .collect();
+  const [ignoredItems, allEvents, occurrences] = await Promise.all([
+    ctx.db
+      .query("ignoredEventTitles")
+      .withIndex("by_user", (q) => q.eq("userId", userId))
+      .collect(),
+    ctx.db
+      .query("timetableEvents")
+      .withIndex("by_user", (q) => q.eq("userId", userId))
+      .collect(),
+    ctx.db
+      .query("occurrences")
+      .withIndex("by_user_date", (q) =>
+        q.eq("userId", userId).eq("date", date),
+      )
+      .collect(),
+  ]);
   const ignoredSet = new Set(ignoredItems.map((i) => i.title.toLowerCase()));
-
-  const allEvents = await ctx.db
-    .query("timetableEvents")
-    .withIndex("by_user", (q) => q.eq("userId", userId))
-    .collect();
 
   const todayEvents = allEvents.filter((event) => {
     if (ignoredSet.has(event.title.toLowerCase())) return false;
@@ -71,12 +78,7 @@ export async function getEventsForDateForUser(
 
   todayEvents.sort((a, b) => a.startTime.localeCompare(b.startTime));
 
-  const occurrences = await ctx.db
-    .query("occurrences")
-    .withIndex("by_user_date", (q) =>
-      q.eq("userId", userId).eq("date", date),
-    )
-    .collect();
+  const occurrenceByEventId = new Map(occurrences.map((o) => [o.eventId, o]));
 
   const moduleIds = [...new Set(todayEvents.map((e) => e.moduleId).filter(Boolean))];
   const todoIds = [
@@ -97,7 +99,7 @@ export async function getEventsForDateForUser(
 
   return todayEvents.map((event) => {
     const mod = event.moduleId ? modMap.get(event.moduleId) : undefined;
-    const occ = occurrences.find((o) => o.eventId === event._id) ?? null;
+    const occ = occurrenceByEventId.get(event._id) ?? null;
     if (!occ) {
       return { ...event, moduleName: mod?.name, moduleColor: mod?.color, occurrence: null };
     }
@@ -158,9 +160,19 @@ export async function createEventForUser(
   const title = args.title.trim();
   if (!title) throw new Error("Title is required");
   requireTime(args.startTime, "start time");
-  if (args.endTime) requireTime(args.endTime, "end time");
+  if (args.endTime) {
+    requireTime(args.endTime, "end time");
+    if (args.endTime < args.startTime) {
+      throw new Error("End time is before start time");
+    }
+  }
   if (args.isRecurring) {
-    if (args.dayOfWeek === undefined || args.dayOfWeek < 0 || args.dayOfWeek > 6) {
+    if (
+      args.dayOfWeek === undefined ||
+      !Number.isInteger(args.dayOfWeek) ||
+      args.dayOfWeek < 0 ||
+      args.dayOfWeek > 6
+    ) {
       throw new Error("Invalid day of week");
     }
     optionalDate(args.recurrenceStart, "recurrence start");

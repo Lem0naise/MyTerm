@@ -21,7 +21,11 @@ import {
   type IncomingIcsEvent,
   type StoredIcsEvent,
 } from "../convex/lib/ics";
-import { isSafeModulePattern, matchesPattern } from "../convex/lib/patterns";
+import {
+  assertSafePatterns,
+  isSafeModulePattern,
+  matchesPattern,
+} from "../convex/lib/patterns";
 
 describe("convex calendar helpers", () => {
   it("round-trips calendar dates without timezone shifts", () => {
@@ -218,5 +222,17 @@ describe("ics import identity", () => {
     ];
     const pairs = pairIcsEvents(existing, [moved]);
     expect(pairs[0]).toBeUndefined();
+  });
+});
+
+describe("hardened module regex guards", () => {
+  it("rejects nested-group ReDoS, polynomial quantifiers, and invalid syntax", () => {
+    expect(isSafeModulePattern("((a+))+")).toBe(false);
+    expect(isSafeModulePattern("((a|aa))+")).toBe(false);
+    expect(isSafeModulePattern("a+a+a+a+b")).toBe(false);
+    expect(isSafeModulePattern("COMP\\d+")).toBe(true);
+    expect(matchesPattern("COMP\\d+", "COMP101 Lecture")).toBe(true);
+    expect(() => assertSafePatterns(["[unclosed"])).toThrow(/valid regular expression/);
+    expect(() => assertSafePatterns(["((a+))+"])).toThrow(/too complex/);
   });
 });

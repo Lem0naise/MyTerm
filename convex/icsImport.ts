@@ -213,16 +213,19 @@ function parseIcs(text: string, targetTz: string): ParsedEvent[] {
   const lines = unfolded.split(/\r?\n/);
 
   let inEvent = false;
+  let inAlarm = false;
   let current: IcsProperty[] = [];
 
   for (const line of lines) {
     if (line === "BEGIN:VEVENT") {
       inEvent = true;
+      inAlarm = false;
       current = [];
       continue;
     }
     if (line === "END:VEVENT") {
       inEvent = false;
+      inAlarm = false;
       if (current.length > 0) {
         const event = parseEvent(current, targetTz);
         if (event) events.push(event);
@@ -230,6 +233,15 @@ function parseIcs(text: string, targetTz: string): ParsedEvent[] {
       continue;
     }
     if (!inEvent) continue;
+    if (line === "BEGIN:VALARM") {
+      inAlarm = true;
+      continue;
+    }
+    if (line === "END:VALARM") {
+      inAlarm = false;
+      continue;
+    }
+    if (inAlarm) continue;
 
     // Handle property;param=value:value format
     const colonIdx = line.indexOf(":");
@@ -315,15 +327,21 @@ function parseEvent(props: IcsProperty[], targetTz: string): ParsedEvent | null 
           recurrenceEnd = resolveToZone(untilValue, undefined, targetTz).date;
         }
       } else if (rruleProps["COUNT"]) {
-        // Approximate end: COUNT * 7 days
         const count = parseInt(rruleProps["COUNT"], 10);
-        const endD = new Date(d);
-        endD.setDate(endD.getDate() + count * 7);
-        recurrenceEnd = partsToYmd(
-          endD.getFullYear(),
-          endD.getMonth() + 1,
-          endD.getDate(),
-        );
+        const rawInterval = rruleProps["INTERVAL"]
+          ? parseInt(rruleProps["INTERVAL"], 10)
+          : 1;
+        const interval = Number.isFinite(rawInterval) && rawInterval >= 1 ? rawInterval : 1;
+        if (Number.isFinite(count) && count >= 1) {
+          // Inclusive end: COUNT=1 ends on startDate; COUNT=N spans (N-1) intervals.
+          const endD = new Date(d);
+          endD.setDate(endD.getDate() + (count - 1) * 7 * interval);
+          recurrenceEnd = partsToYmd(
+            endD.getFullYear(),
+            endD.getMonth() + 1,
+            endD.getDate(),
+          );
+        }
       }
 
       return {
@@ -400,9 +418,15 @@ function isPrivateIpv6(host: string): boolean {
     value === "::1" ||
     value.startsWith("fc") ||
     value.startsWith("fd") ||
-    value.startsWith("fe80") ||
+    /^fe[89ab][0-9a-f]?:/.test(value) ||
+    value.startsWith("ff") ||
+    value.startsWith("64:ff9b:") ||
     value.startsWith("::ffff:")
   );
+}
+
+function isBlockedIp(address: string): boolean {
+  return isPrivateIpv4(address) || isPrivateIpv6(address);
 }
 
 function assertFetchableUrl(raw: string, base?: URL): URL {
@@ -415,17 +439,41 @@ function assertFetchableUrl(raw: string, base?: URL): URL {
   if (url.protocol !== "http:" && url.protocol !== "https:") {
     throw new Error("Calendar URLs must start with http:// or https://");
   }
-  const host = url.hostname.toLowerCase();
-  // Best effort: a hostname can still resolve into private address space.
+  const host = url.hostname.toLowerCase().replace(/\.+$/, "");
   if (
+    !host ||
     host === "localhost" ||
     BLOCKED_HOST_SUFFIXES.some((suffix) => host.endsWith(suffix)) ||
-    isPrivateIpv4(host) ||
-    isPrivateIpv6(host)
+    isBlockedIp(host)
   ) {
     throw new Error("That calendar host is not allowed");
   }
   return url;
+}
+
+async function assertResolvedHostPublic(url: URL): Promise<void> {
+  const host = url.hostname.replace(/^\[|\]$/g, "").replace(/\.+$/, "");
+  if (isBlockedIp(host)) {
+    throw new Error("That calendar host is not allowed");
+  }
+  // Skip DNS lookup for literal public IPs.
+  if (/^\d{1,3}(\.\d{1,3}){3}$/.test(host) || host.includes(":")) return;
+  let records: { address: string }[];
+  try {
+    const dnsMod = "node:dns/promises";
+    const { lookup } = (await import(dnsMod)) as {
+      lookup: (
+        hostname: string,
+        options: { all: true; verbatim: true },
+      ) => Promise<{ address: string }[]>;
+    };
+    records = await lookup(host, { all: true, verbatim: true });
+  } catch {
+    throw new Error("Could not resolve calendar host");
+  }
+  if (records.length === 0 || records.some((r) => isBlockedIp(r.address))) {
+    throw new Error("That calendar host is not allowed");
+  }
 }
 
 async function fetchCalendar(
@@ -434,6 +482,7 @@ async function fetchCalendar(
 ): Promise<Response> {
   let current = start;
   for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
+    await assertResolvedHostPublic(current);
     const response = await fetch(current.toString(), {
       headers: { Accept: "text/calendar, text/plain, */*" },
       signal,
@@ -456,9 +505,11 @@ async function readBodyWithLimit(
     throw new Error("The calendar file is too large");
   }
   if (!response.body) {
-    const text = await response.text();
-    if (text.length > maxBytes) throw new Error("The calendar file is too large");
-    return text;
+    const buffer = await response.arrayBuffer();
+    if (buffer.byteLength > maxBytes) {
+      throw new Error("The calendar file is too large");
+    }
+    return new TextDecoder().decode(buffer);
   }
   const reader = response.body.getReader();
   const chunks: Uint8Array[] = [];
