@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useAction, useMutation, useQuery } from "convex/react";
 import { api } from "../../../convex/_generated/api";
 import type { Id } from "../../../convex/_generated/dataModel";
@@ -299,25 +299,10 @@ export function TimetableSettings() {
             {prefs.autoCatchup ? "Automatic catch-up on" : "Automatic catch-up off"}
           </Button>
           {prefs.autoCatchup && (
-            <label className="flex items-center gap-1.5 text-xs font-bold text-stone-500">
-              Look back
-              <TextInput
-                type="number"
-                min={1}
-                max={60}
-                value={prefs.catchupLookbackDays}
-                onChange={(event) =>
-                  updatePreferences({
-                    catchupLookbackDays: clampLookback(
-                      Number(event.target.value) ||
-                        DEFAULT_CATCHUP_LOOKBACK_DAYS,
-                    ),
-                  })
-                }
-                className="w-16 px-2 py-1 text-center"
-              />
-              days
-            </label>
+            <LookbackDaysInput
+              value={prefs.catchupLookbackDays}
+              onCommit={(days) => updatePreferences({ catchupLookbackDays: days })}
+            />
           )}
         </div>
         <p className="mt-2 text-xs leading-relaxed text-stone-400">
@@ -554,5 +539,52 @@ function ManualEventForm({ onDone }: { onDone: () => void }) {
         </Button>
       </div>
     </form>
+  );
+}
+
+function LookbackDaysInput({
+  value,
+  onCommit,
+}: {
+  value: number;
+  onCommit: (days: number) => void;
+}) {
+  const [draft, setDraft] = useState(String(value));
+
+  useEffect(() => {
+    setDraft(String(value));
+  }, [value]);
+
+  const commit = () => {
+    const parsed = Number(draft.trim());
+    const next = clampLookback(
+      Number.isFinite(parsed) && parsed > 0
+        ? parsed
+        : DEFAULT_CATCHUP_LOOKBACK_DAYS,
+    );
+    setDraft(String(next));
+    if (next !== value) onCommit(next);
+  };
+
+  return (
+    <label className="flex items-center gap-1.5 text-xs font-bold text-stone-500">
+      Look back
+      <TextInput
+        type="number"
+        min={1}
+        max={60}
+        value={draft}
+        onChange={(event) => setDraft(event.target.value)}
+        onBlur={commit}
+        onKeyDown={(event) => {
+          if (event.key === "Enter") {
+            event.preventDefault();
+            commit();
+          }
+        }}
+        className="w-16 px-2 py-1 text-center"
+      />
+      days
+    </label>
   );
 }

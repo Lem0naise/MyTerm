@@ -5,6 +5,7 @@ import type {
   TextareaHTMLAttributes,
 } from "react";
 import { cx } from "../../lib/cx";
+import { ChevronDownIcon } from "../icons";
 
 export const inputClassName =
   "w-full rounded-xl border border-cream-200 bg-white px-3 py-2 text-sm font-semibold text-stone-700 placeholder-stone-300 transition-all focus:border-rose-300 focus:outline-none focus:ring-2 focus:ring-rose-300";
@@ -58,9 +59,15 @@ export function Select({
   ...rest
 }: SelectHTMLAttributes<HTMLSelectElement>) {
   return (
-    <select className={cx(inputClassName, "appearance-none", className)} {...rest}>
-      {children}
-    </select>
+    <div className="relative">
+      <select
+        className={cx(inputClassName, "appearance-none pr-8", className)}
+        {...rest}
+      >
+        {children}
+      </select>
+      <ChevronDownIcon className="pointer-events-none absolute right-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-stone-400" />
+    </div>
   );
 }
 

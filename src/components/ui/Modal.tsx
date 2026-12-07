@@ -1,8 +1,7 @@
-import { useEffect, useId, useRef, type ReactNode } from "react";
+import { useId, useRef, type ReactNode } from "react";
 import { cx } from "../../lib/cx";
 import {
-  lockBodyScroll,
-  unlockBodyScroll,
+  useDialogFocusTrap,
   useTopmostDialog,
 } from "../../hooks/useTopmostDialog";
 import { IconButton } from "./Button";
@@ -38,13 +37,7 @@ export function Modal({
   const titleId = labelledBy ?? `modal-title-${autoTitleId}`;
 
   useTopmostDialog(onClose);
-
-  // Mount-only: re-running on every data update would steal focus from inputs.
-  useEffect(() => {
-    lockBodyScroll();
-    panelRef.current?.focus();
-    return unlockBodyScroll;
-  }, []);
+  useDialogFocusTrap(panelRef);
 
   return (
     <div className="fixed inset-0 z-[60] flex items-end justify-center sm:items-center">
@@ -58,7 +51,7 @@ export function Modal({
         tabIndex={-1}
         role="dialog"
         aria-modal="true"
-        aria-labelledby={title ? titleId : undefined}
+        aria-labelledby={title || labelledBy ? titleId : undefined}
         className={cx(
           "focus-modal-in relative z-10 flex max-h-[92dvh] w-full flex-col overflow-hidden rounded-t-3xl border border-cream-200 bg-cream shadow-2xl outline-none sm:h-auto sm:max-h-[85vh] sm:rounded-3xl",
           SIZE_CLASS[size],

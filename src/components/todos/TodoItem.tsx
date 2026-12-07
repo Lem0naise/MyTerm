@@ -1,4 +1,6 @@
 import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import { useTodayLocal } from "../../hooks/useTodayLocal";
 import {
   formatDue,
   formatShortDate,
@@ -9,7 +11,7 @@ import {
   SNOOZE_PRESETS,
 } from "../../lib/tasks";
 import type { Todo } from "../../lib/types";
-import { addDaysLocal, getTodayLocal } from "../../lib/date";
+import { addDaysLocal } from "../../lib/date";
 import { formatDuration } from "../../lib/duration";
 import {
   CheckIcon,
@@ -53,9 +55,23 @@ export function TodoItem({
   onSelect?: () => void;
 }) {
   const [showSnooze, setShowSnooze] = useState(false);
+  const [snoozePos, setSnoozePos] = useState<{ top: number; right: number } | null>(null);
+  const snoozeBtnRef = useRef<HTMLButtonElement>(null);
   const [completing, setCompleting] = useState(false);
   const completeTimer = useRef<number | null>(null);
-  const today = getTodayLocal();
+  const today = useTodayLocal();
+
+  useEffect(() => {
+    if (!showSnooze) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.stopPropagation();
+        setShowSnooze(false);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [showSnooze]);
   const due = todo.dueDate ? formatDue(todo.dueDate) : null;
   const progress = computeProgress(todo);
   const cat = effectiveCategory(todo);
@@ -170,11 +186,12 @@ export function TodoItem({
       <div className="flex items-start gap-2">
         {selectable ? (
           <button
+            type="button"
             onClick={(e) => {
               e.stopPropagation();
               onSelect?.();
             }}
-            aria-label={selected ? "Deselect task" : "Select task"}
+            aria-label={selected ? `Deselect ${todo.title}` : `Select ${todo.title}`}
             className={`mt-0.5 w-4 h-4 rounded flex-shrink-0 flex items-center justify-center border transition-colors ${
               selected
                 ? "bg-lavender-400 border-lavender-400"
@@ -190,7 +207,8 @@ export function TodoItem({
             <div
               {...dragHandleProps}
               data-no-open
-              className="mt-0.5 cursor-grab active:cursor-grabbing text-stone-300 hover:text-stone-500 p-0.5 -ml-1"
+              aria-label={`Reorder ${todo.title}`}
+              className="mt-0.5 cursor-grab active:cursor-grabbing touch-none text-stone-300 hover:text-stone-500 p-0.5 -ml-1"
             >
               <GripIcon />
             </div>
@@ -199,7 +217,13 @@ export function TodoItem({
 
         {!selectable && (
           <button
+            type="button"
             onClick={handleDoneClick}
+            aria-label={
+              todo.completed
+                ? `Mark ${todo.title} incomplete`
+                : `Mark ${todo.title} complete`
+            }
             className={`mt-0.5 w-4 h-4 rounded flex-shrink-0 flex items-center justify-center border transition-colors ${
               todo.completed || completing
                 ? "bg-mint-500 border-mint-500"
@@ -309,8 +333,10 @@ export function TodoItem({
           <div className="flex items-center gap-0.5 flex-shrink-0">
             {onStartPomo && (
               <button
+                type="button"
                 onClick={onStartPomo}
                 title="Start a pomo for this task"
+                aria-label={`Start focus timer for ${todo.title}`}
                 className="p-1 text-stone-300 hover:text-rose-500 hover:bg-rose-50 rounded transition-colors"
               >
                 <PlayIcon />
@@ -318,8 +344,15 @@ export function TodoItem({
             )}
             {onToggleFocus && (
               <button
+                type="button"
                 onClick={onToggleFocus}
                 title={isFocus ? "Remove from My Day" : "Add to My Day"}
+                aria-label={
+                  isFocus
+                    ? `Remove ${todo.title} from My Day`
+                    : `Add ${todo.title} to My Day`
+                }
+                aria-pressed={isFocus}
                 className={`p-1 rounded transition-colors ${
                   isFocus
                     ? "text-amber-500 hover:bg-amber-50"
@@ -332,8 +365,26 @@ export function TodoItem({
             {onSnooze && (
               <div className="relative" data-no-open>
                 <button
-                  onClick={() => setShowSnooze((s) => !s)}
+                  ref={snoozeBtnRef}
+                  type="button"
+                  onClick={() => {
+                    setShowSnooze((open) => {
+                      if (!open && snoozeBtnRef.current) {
+                        const rect = snoozeBtnRef.current.getBoundingClientRect();
+                        const menuHeight = snoozed ? 176 : 140;
+                        const fitsBelow = rect.bottom + 4 + menuHeight < window.innerHeight;
+                        setSnoozePos({
+                          top: fitsBelow ? rect.bottom + 4 : Math.max(8, rect.top - menuHeight - 4),
+                          right: Math.max(8, window.innerWidth - rect.right),
+                        });
+                      }
+                      return !open;
+                    });
+                  }}
                   title="Snooze"
+                  aria-label={`Snooze ${todo.title}`}
+                  aria-expanded={showSnooze}
+                  aria-haspopup="menu"
                   className={`p-1 rounded transition-colors ${
                     snoozed
                       ? "text-lavender-500 hover:bg-lavender-50"
@@ -342,53 +393,67 @@ export function TodoItem({
                 >
                   <ClockIcon />
                 </button>
-                {showSnooze && (
-                  <>
-                    <div
-                      className="fixed inset-0 z-40"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setShowSnooze(false);
-                      }}
-                    />
-                    <div className="absolute right-0 top-7 z-50 w-36 bg-white border border-cream-200 rounded-xl shadow-lg p-1">
-                      <p className="text-[9px] font-bold uppercase tracking-wider text-stone-400 px-2 py-1">
-                        Snooze until
-                      </p>
-                      {SNOOZE_PRESETS.map((p) => (
-                        <button
-                          key={p.label}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onSnooze(addDaysLocal(today, p.days));
-                            setShowSnooze(false);
-                          }}
-                          className="w-full text-left px-2 py-1.5 text-xs font-semibold text-stone-600 hover:bg-cream-100 rounded-lg"
-                        >
-                          {p.label}
-                        </button>
-                      ))}
-                      {snoozed && (
-                        <button
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onSnooze(undefined);
-                            setShowSnooze(false);
-                          }}
-                          className="w-full text-left px-2 py-1.5 text-xs font-semibold text-rose-500 hover:bg-rose-50 rounded-lg"
-                        >
-                          Clear snooze
-                        </button>
-                      )}
-                    </div>
-                  </>
-                )}
+                {showSnooze &&
+                  snoozePos &&
+                  createPortal(
+                    <>
+                      <div
+                        className="fixed inset-0 z-[70]"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setShowSnooze(false);
+                        }}
+                      />
+                      <div
+                        role="menu"
+                        aria-label="Snooze options"
+                        style={{ top: snoozePos.top, right: snoozePos.right }}
+                        className="fixed z-[80] w-36 bg-white border border-cream-200 rounded-xl shadow-lg p-1"
+                      >
+                        <p className="text-[9px] font-bold uppercase tracking-wider text-stone-400 px-2 py-1">
+                          Snooze until
+                        </p>
+                        {SNOOZE_PRESETS.map((p) => (
+                          <button
+                            key={p.label}
+                            type="button"
+                            role="menuitem"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onSnooze(addDaysLocal(today, p.days));
+                              setShowSnooze(false);
+                            }}
+                            className="w-full text-left px-2 py-1.5 text-xs font-semibold text-stone-600 hover:bg-cream-100 rounded-lg"
+                          >
+                            {p.label}
+                          </button>
+                        ))}
+                        {snoozed && (
+                          <button
+                            type="button"
+                            role="menuitem"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onSnooze(undefined);
+                              setShowSnooze(false);
+                            }}
+                            className="w-full text-left px-2 py-1.5 text-xs font-semibold text-rose-500 hover:bg-rose-50 rounded-lg"
+                          >
+                            Clear snooze
+                          </button>
+                        )}
+                      </div>
+                    </>,
+                    document.body,
+                  )}
               </div>
             )}
             {onEdit && (
               <button
+                type="button"
                 onClick={onEdit}
                 title="Edit task"
+                aria-label={`Edit ${todo.title}`}
                 className="p-1 text-stone-300 hover:text-rose-500 rounded hover:bg-rose-50 transition-colors"
               >
                 <EditIcon />
@@ -396,8 +461,10 @@ export function TodoItem({
             )}
             {onDelete && (
               <button
+                type="button"
                 onClick={onDelete}
                 title="Delete task"
+                aria-label={`Delete ${todo.title}`}
                 className="p-1 text-stone-300 hover:text-rose-500 rounded hover:bg-rose-50 transition-colors"
               >
                 <TrashIcon />

@@ -15,11 +15,11 @@ const VARIANT_CLASS: Record<ButtonVariant, string> = {
   primary:
     "bg-rose-400 text-white shadow-sm hover:bg-rose-500 disabled:bg-stone-200 disabled:text-stone-400",
   secondary:
-    "bg-white text-stone-600 border border-cream-200 hover:border-stone-300 hover:bg-cream-50",
+    "bg-white text-stone-600 border border-cream-200 hover:border-stone-300 hover:bg-cream-50 disabled:opacity-50 disabled:hover:border-cream-200 disabled:hover:bg-white",
   ghost:
-    "bg-transparent text-stone-500 hover:bg-cream-100 hover:text-stone-700",
+    "bg-transparent text-stone-500 hover:bg-cream-100 hover:text-stone-700 disabled:opacity-40 disabled:hover:bg-transparent disabled:hover:text-stone-500",
   danger:
-    "bg-rose-50 text-rose-500 border border-rose-200 hover:bg-rose-100",
+    "bg-rose-50 text-rose-500 border border-rose-200 hover:bg-rose-100 disabled:opacity-45 disabled:hover:bg-rose-50",
   mint: "bg-mint-500 text-white shadow-sm hover:bg-mint-600 disabled:bg-stone-200",
   amber: "bg-amber-400 text-white shadow-sm hover:bg-amber-500 disabled:bg-stone-200",
 };

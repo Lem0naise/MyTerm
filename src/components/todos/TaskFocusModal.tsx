@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useId, useRef, useState } from "react";
 import { addDaysLocal } from "../../lib/date";
 import { formatDuration } from "../../lib/duration";
 import type { TaskSpent } from "../../lib/pomo";
@@ -15,8 +15,7 @@ import {
 } from "../../lib/tasks";
 import type { Todo } from "../../lib/types";
 import {
-  lockBodyScroll,
-  unlockBodyScroll,
+  useDialogFocusTrap,
   useTopmostDialog,
 } from "../../hooks/useTopmostDialog";
 import { Linkify } from "../ui/Linkify";
@@ -79,14 +78,8 @@ export function TaskFocusModal({
     estimate && estimate > 0 ? spentMinutes / estimate : 0;
   const overEstimate = estimateRatio > 1;
 
-  // Mount-only: lock the page and move focus into the dialog. Escape is wired
-  // through the shared dialog stack so a confirm above it closes first.
-  useEffect(() => {
-    lockBodyScroll();
-    panelRef.current?.focus();
-    return unlockBodyScroll;
-  }, []);
-
+  const titleId = useId();
+  useDialogFocusTrap(panelRef);
   useTopmostDialog(onClose);
 
   return (
@@ -102,7 +95,7 @@ export function TaskFocusModal({
         tabIndex={-1}
         role="dialog"
         aria-modal="true"
-        aria-labelledby="task-focus-title"
+        aria-labelledby={titleId}
         onWheel={(e) => e.stopPropagation()}
         className="focus-modal-in relative z-10 flex h-[92dvh] w-full flex-col overflow-hidden rounded-t-3xl border border-cream-200 bg-cream shadow-2xl outline-none sm:h-auto sm:max-h-[85vh] sm:w-[min(56rem,92vw)] sm:rounded-3xl"
       >
@@ -136,7 +129,7 @@ export function TaskFocusModal({
               )}
             </div>
             <h2
-              id="task-focus-title"
+              id={titleId}
               className={`break-words font-hand text-3xl leading-tight ${
                 todo.completed ? "text-stone-400 line-through" : "text-stone-800"
               }`}
@@ -458,15 +451,17 @@ export function TaskFocusModal({
               </button>
             )}
 
-            <button
-              type="button"
-              onClick={() => setShowSnooze((open) => !open)}
-              aria-expanded={showSnooze}
-              className={`${actionClass} bg-lavender-50 text-lavender-600 hover:bg-lavender-100`}
-            >
-              <ClockIcon />
-              Snooze
-            </button>
+            {!todo.completed && (
+              <button
+                type="button"
+                onClick={() => setShowSnooze((open) => !open)}
+                aria-expanded={showSnooze}
+                className={`${actionClass} bg-lavender-50 text-lavender-600 hover:bg-lavender-100`}
+              >
+                <ClockIcon />
+                Snooze
+              </button>
+            )}
 
             <button
               type="button"

@@ -1,7 +1,6 @@
 import { useState } from "react";
-import { useQuery } from "convex/react";
-import { api } from "../../../convex/_generated/api";
 import { useModules } from "../../data/useModules";
+import { useTimetableList } from "../../data/useTimetableEvents";
 import { formatDuration } from "../../lib/duration";
 import {
   CATEGORY_ORDER,
@@ -12,7 +11,7 @@ import type { Category, LinkedTodo, SubTask } from "../../lib/types";
 import { Button, IconButton } from "../ui/Button";
 import { Field, Select, TextArea, TextInput, inputClassName } from "../ui/Field";
 import { Modal } from "../ui/Modal";
-import { PlusIcon, TrashIcon } from "../icons";
+import { PlusIcon, StarIcon, TrashIcon } from "../icons";
 
 export interface TodoFormValues {
   title: string;
@@ -44,10 +43,10 @@ export function TodoModal({
 }: {
   initial?: LinkedTodo;
   onClose: () => void;
-  onSubmit: (values: TodoFormValues) => Promise<void> | void;
+  onSubmit: (values: TodoFormValues) => Promise<boolean | void> | boolean | void;
 }) {
   const modules = useModules();
-  const timetableEvents = useQuery(api.timetable.list);
+  const events = useTimetableList();
 
   const [title, setTitle] = useState(initial?.title ?? "");
   const [description, setDescription] = useState(initial?.description ?? "");
@@ -83,31 +82,31 @@ export function TodoModal({
   const handleSubmit = async (event: React.FormEvent) => {
     event.preventDefault();
     if (!title.trim() || saving) return;
+    const pendingStep = newSubTask.trim();
+    const finalSubTasks = pendingStep
+      ? [...subTasks, { id: genId(), title: pendingStep, done: false }]
+      : subTasks;
     setSaving(true);
     try {
-      await onSubmit({
+      const ok = await onSubmit({
         title: title.trim(),
         description: description.trim() || null,
         dueDate: dueDate || null,
         highPriority,
         category,
-        subTasks,
+        subTasks: finalSubTasks,
         manualProgress,
         estimateMinutes,
         linkedEventId: linkedEventId || null,
         moduleId: moduleId || null,
       });
-      onClose();
+      if (ok !== false) {
+        onClose();
+      }
     } finally {
       setSaving(false);
     }
   };
-
-  const events = (timetableEvents ?? []) as {
-    _id: string;
-    title: string;
-    moduleName?: string;
-  }[];
 
   return (
     <Modal
@@ -229,7 +228,7 @@ export function TodoModal({
                 <input
                   type="number"
                   min={0}
-                  step={0.25}
+                  step="any"
                   value={estimateHours}
                   onChange={(event) => setEstimateHours(event.target.value)}
                   placeholder="Hours"
@@ -355,7 +354,7 @@ export function TodoModal({
             aria-pressed={highPriority}
             onClick={() => setHighPriority((value) => !value)}
           >
-            <PlusIcon className="h-3.5 w-3.5" />
+            <StarIcon filled={highPriority} className="h-3.5 w-3.5" />
             Important
           </Button>
         </div>

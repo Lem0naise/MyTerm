@@ -4,7 +4,7 @@ import { useModules } from "../../data/useModules";
 import { useToast } from "../../data/toastContext";
 import { useTaskEditor } from "../tasks/taskModalsContext";
 import { useConfirm } from "../ui/confirmContext";
-import { getTodayLocal } from "../../lib/date";
+import { useTodayLocal } from "../../hooks/useTodayLocal";
 import {
   DEFAULT_FILTER,
   filterPending,
@@ -49,7 +49,7 @@ export function TodosView({
   const confirm = useConfirm();
   const { openCreateTask, openEditTask, openTaskFocus } = useTaskEditor();
 
-  const today = getTodayLocal();
+  const today = useTodayLocal();
   const [filter, setFilter] = useState<FilterState>(loadFilter);
   const [search, setSearch] = useState("");
   const [backlogOpen, setBacklogOpen] = useState(false);
@@ -87,22 +87,22 @@ export function TodosView({
     () => (todos ?? []).filter((todo) => !todo.completed),
     [todos],
   );
-  const counts = todoCounts(todos, today);
-  const myDay = useMemo(
-    () =>
-      selectMyDay(
-        filterPending(todos ?? [], filter, today, search),
-        today,
-      ),
+  const counts = useMemo(() => todoCounts(todos, today), [todos, today]);
+  const filteredPending = useMemo(
+    () => filterPending(todos ?? [], filter, today, search),
     [todos, filter, today, search],
   );
+  const myDay = useMemo(
+    () => selectMyDay(filteredPending, today),
+    [filteredPending, today],
+  );
   const backlog = useMemo(() => {
-    const filtered = filterPending(todos ?? [], filter, today, search);
+    const myDayIds = new Set(myDay.map((todo) => todo._id));
     return sortTodos(
-      filtered.filter((todo) => !isFocusToday(todo, today)),
+      filteredPending.filter((todo) => !myDayIds.has(todo._id)),
       filter.sort,
     );
-  }, [todos, filter, today, search]);
+  }, [filteredPending, myDay, filter.sort]);
   const done = useMemo(
     () =>
       (todos ?? [])
@@ -121,6 +121,19 @@ export function TodosView({
         (filter.moduleFilter !== "all" && module._id === filter.moduleFilter),
     );
   }, [modules, pendingAll, filter.moduleFilter]);
+
+  const visibleIds = useMemo(
+    () => new Set([...myDay, ...backlog].map((todo) => todo._id)),
+    [myDay, backlog],
+  );
+  const visibleSelected = useMemo(() => {
+    if (selected.size === 0) return selected;
+    const next = new Set<string>();
+    for (const id of selected) {
+      if (visibleIds.has(id)) next.add(id);
+    }
+    return next;
+  }, [selected, visibleIds]);
 
   const exitSelect = () => {
     setSelectMode(false);
@@ -142,19 +155,22 @@ export function TodosView({
   };
 
   const applyToSelected = (fields: Omit<BulkTodoEdit, "id">) => {
-    const ids = [...selected];
+    const ids = [...visibleSelected];
+    if (ids.length === 0) return;
     void actions.bulkUpdate(ids.map((id) => ({ id, ...fields })));
   };
 
   const deleteSelected = async () => {
+    const ids = [...visibleSelected];
+    if (ids.length === 0) return;
     const ok = await confirm({
-      title: `Delete ${selected.size} task${selected.size === 1 ? "" : "s"}?`,
+      title: `Delete ${ids.length} task${ids.length === 1 ? "" : "s"}?`,
       message: "This cannot be undone. Linked lectures will be marked as skipped.",
       confirmLabel: "Delete",
       danger: true,
     });
     if (!ok) return;
-    await actions.bulkRemove([...selected]);
+    await actions.bulkRemove(ids);
     exitSelect();
   };
 
@@ -209,14 +225,34 @@ export function TodosView({
           : undefined
       }
       selectable={selectMode}
-      selected={selected.has(todo._id)}
+      selected={visibleSelected.has(todo._id)}
       onSelect={() => toggleSelect(todo._id)}
       sortable={options.sortable}
     />
   );
 
+  const isFiltering =
+    search.trim().length > 0 ||
+    filter.moduleFilter !== "all" ||
+    filter.onlyHighPriority ||
+    filter.onlyToday;
   const noneAtAll = pendingAll.length === 0 && done.length === 0;
-  const showBacklog = backlogOpen || myDay.length === 0;
+  const noMatches =
+    !noneAtAll &&
+    pendingAll.length > 0 &&
+    myDay.length === 0 &&
+    backlog.length === 0;
+  const showBacklog = backlogOpen || myDay.length === 0 || isFiltering;
+
+  const clearFilters = () => {
+    setSearch("");
+    setFilter((prev) => ({
+      ...prev,
+      moduleFilter: "all",
+      onlyHighPriority: false,
+      onlyToday: false,
+    }));
+  };
 
   return (
     <PageShell width="wide">
@@ -234,7 +270,7 @@ export function TodosView({
                 Select all
               </Button>
               <Button variant="primary" size="md" onClick={exitSelect}>
-                Done ({selected.size})
+                Done ({visibleSelected.size})
               </Button>
             </>
           ) : (
@@ -290,6 +326,20 @@ export function TodosView({
             onReorder={(updates) => void actions.reorderFocus(updates)}
             onClear={clearMyDay}
           />
+
+          {noMatches && (
+            <EmptyState
+              title="No matching tasks"
+              message="Try adjusting your search or active filters."
+              action={
+                isFiltering ? (
+                  <Button variant="secondary" size="sm" onClick={clearFilters}>
+                    Clear filters
+                  </Button>
+                ) : undefined
+              }
+            />
+          )}
 
           {(backlog.length > 0 || myDay.length > 0) && (
             <div>
@@ -360,7 +410,7 @@ export function TodosView({
 
       {selectMode && (
         <BulkActionBar
-          selectedCount={selected.size}
+          selectedCount={visibleSelected.size}
           bulkDate={bulkDate}
           onBulkDateChange={setBulkDate}
           onApply={applyToSelected}
