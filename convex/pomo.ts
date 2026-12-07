@@ -1,4 +1,5 @@
 import { query, mutation } from "./_generated/server";
+import type { MutationCtx, QueryCtx } from "./_generated/server";
 import { v } from "convex/values";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import type { Id } from "./_generated/dataModel";
@@ -23,16 +24,84 @@ function tryNormalizeTime(time: string): string | undefined {
   return TIME_RE.test(trimmed) ? trimmed.slice(0, 5) : undefined;
 }
 
+export async function listPomoForUser(ctx: QueryCtx, userId: Id<"users">) {
+  return await ctx.db
+    .query("pomoSessions")
+    .withIndex("by_user", (q) => q.eq("userId", userId))
+    .order("desc")
+    .collect();
+}
+
+export async function addPomoForUser(
+  ctx: MutationCtx,
+  userId: Id<"users">,
+  args: {
+    date: string;
+    time: string;
+    minutes: number;
+    topic: string;
+    taskId?: Id<"todos">;
+    taskName?: string;
+  },
+) {
+  if (!isYmd(args.date)) throw new Error("Invalid date");
+
+  // A task may have been deleted while the timer ran; keep the session and
+  // drop the dangling link instead of failing the save.
+  let taskId: Id<"todos"> | undefined = args.taskId;
+  let taskName = args.taskName?.trim() || undefined;
+  if (taskId) {
+    const todo = await ctx.db.get(taskId);
+    if (!todo || todo.userId !== userId) {
+      taskId = undefined;
+      taskName = undefined;
+    } else if (!taskName) {
+      taskName = todo.title;
+    }
+  }
+
+  return await ctx.db.insert("pomoSessions", {
+    userId,
+    date: args.date,
+    time: normalizeTime(args.time),
+    minutes: normalizeMinutes(args.minutes),
+    topic: args.topic.trim() || "Work",
+    taskId,
+    taskName,
+    createdAt: Date.now(),
+  });
+}
+
+export async function removePomoForUser(
+  ctx: MutationCtx,
+  userId: Id<"users">,
+  id: Id<"pomoSessions">,
+) {
+  const session = await ctx.db.get(id);
+  if (!session || session.userId !== userId) throw new Error("Not found");
+  await ctx.db.delete(id);
+}
+
+export async function clearAllPomoForUser(
+  ctx: MutationCtx,
+  userId: Id<"users">,
+) {
+  const sessions = await ctx.db
+    .query("pomoSessions")
+    .withIndex("by_user", (q) => q.eq("userId", userId))
+    .collect();
+  for (const s of sessions) {
+    await ctx.db.delete(s._id);
+  }
+  return sessions.length;
+}
+
 export const list = query({
   args: {},
   handler: async (ctx) => {
     const userId = await getAuthUserId(ctx);
     if (!userId) return null;
-    return await ctx.db
-      .query("pomoSessions")
-      .withIndex("by_user", (q) => q.eq("userId", userId))
-      .order("desc")
-      .collect();
+    return await listPomoForUser(ctx, userId);
   },
 });
 
@@ -48,32 +117,7 @@ export const add = mutation({
   handler: async (ctx, args) => {
     const userId = await getAuthUserId(ctx);
     if (!userId) throw new Error("Not authenticated");
-    if (!isYmd(args.date)) throw new Error("Invalid date");
-
-    // A task may have been deleted while the timer ran; keep the session and
-    // drop the dangling link instead of failing the save.
-    let taskId: Id<"todos"> | undefined = args.taskId;
-    let taskName = args.taskName?.trim() || undefined;
-    if (taskId) {
-      const todo = await ctx.db.get(taskId);
-      if (!todo || todo.userId !== userId) {
-        taskId = undefined;
-        taskName = undefined;
-      } else if (!taskName) {
-        taskName = todo.title;
-      }
-    }
-
-    return await ctx.db.insert("pomoSessions", {
-      userId,
-      date: args.date,
-      time: normalizeTime(args.time),
-      minutes: normalizeMinutes(args.minutes),
-      topic: args.topic.trim() || "Work",
-      taskId,
-      taskName,
-      createdAt: Date.now(),
-    });
+    return await addPomoForUser(ctx, userId, args);
   },
 });
 
@@ -84,9 +128,7 @@ export const remove = mutation({
   handler: async (ctx, { id }) => {
     const userId = await getAuthUserId(ctx);
     if (!userId) throw new Error("Not authenticated");
-    const session = await ctx.db.get(id);
-    if (!session || session.userId !== userId) throw new Error("Not found");
-    await ctx.db.delete(id);
+    await removePomoForUser(ctx, userId, id);
   },
 });
 
@@ -95,14 +137,7 @@ export const clearAll = mutation({
   handler: async (ctx) => {
     const userId = await getAuthUserId(ctx);
     if (!userId) throw new Error("Not authenticated");
-    const sessions = await ctx.db
-      .query("pomoSessions")
-      .withIndex("by_user", (q) => q.eq("userId", userId))
-      .collect();
-    for (const s of sessions) {
-      await ctx.db.delete(s._id);
-    }
-    return sessions.length;
+    return await clearAllPomoForUser(ctx, userId);
   },
 });
 

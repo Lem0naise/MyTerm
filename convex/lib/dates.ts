@@ -53,6 +53,19 @@ export function addDaysYmd(dateStr: string, days: number): string {
   return formatUtcYmd(ymdMs(dateStr) + Math.round(days) * 86_400_000);
 }
 
+/** Pure calendar month arithmetic; the day clamps to the target month's end. */
+export function addMonthsYmd(dateStr: string, months: number): string {
+  const parts = parseYmd(dateStr);
+  if (!parts) throw new Error(`Invalid date: ${dateStr}`);
+  const d = new Date(Date.UTC(parts.year, parts.month - 1, 1, 12));
+  d.setUTCMonth(d.getUTCMonth() + Math.round(months));
+  const lastDay = new Date(
+    Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 0, 12),
+  ).getUTCDate();
+  d.setUTCDate(Math.min(parts.day, lastDay));
+  return formatUtcYmd(d.getTime());
+}
+
 /** 0 = Sunday … 6 = Saturday, derived from the calendar date itself. */
 export function dayOfWeekYmd(dateStr: string): number {
   return new Date(ymdMs(dateStr)).getUTCDay();

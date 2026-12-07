@@ -1,6 +1,8 @@
 "use node";
 
-import { action } from "./_generated/server";
+import { action, internalAction } from "./_generated/server";
+import type { ActionCtx } from "./_generated/server";
+import type { Id } from "./_generated/dataModel";
 import { v } from "convex/values";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import { internal } from "./_generated/api";
@@ -481,53 +483,68 @@ async function readBodyWithLimit(
   return new TextDecoder().decode(merged);
 }
 
+async function importIcsUrlForUser(
+  ctx: ActionCtx,
+  userId: Id<"users">,
+  { url, name, timezone }: { url: string; name: string; timezone?: string },
+) {
+  const targetTz = timezone && timezone.trim() ? timezone : "UTC";
+  const target = assertFetchableUrl(url);
+
+  let text: string;
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
+  try {
+    const res = await fetchCalendar(target, controller.signal);
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    text = await readBodyWithLimit(res, MAX_ICS_BYTES);
+  } catch (e) {
+    const message = e instanceof Error ? e.message : String(e);
+    throw new Error(`Failed to fetch calendar: ${message}`);
+  } finally {
+    clearTimeout(timeout);
+  }
+
+  if (!/BEGIN:VCALENDAR/i.test(text)) {
+    throw new Error("That URL did not return an iCalendar file");
+  }
+
+  const parsed = parseIcs(text, targetTz);
+  if (parsed.length === 0) {
+    throw new Error("No events found in the calendar file");
+  }
+
+  await ctx.runMutation(internal.icsImportInternal.storeIcsData, {
+    userId,
+    feedUrl: url,
+    feedName: name,
+    events: parsed,
+  });
+
+  return { count: parsed.length };
+}
+
 export const importIcsUrl = action({
   args: {
     url: v.string(),
     name: v.string(),
-    // IANA timezone of the user, e.g. "Europe/London". Used to convert UTC /
-    // TZID datetimes into the wall-clock times the user actually sees.
     timezone: v.optional(v.string()),
   },
-  handler: async (ctx, { url, name, timezone }) => {
+  handler: async (ctx, args) => {
     const userId = await getAuthUserId(ctx);
     if (!userId) throw new Error("Not authenticated");
+    return await importIcsUrlForUser(ctx, userId, args);
+  },
+});
 
-    const targetTz = timezone && timezone.trim() ? timezone : "UTC";
-    const target = assertFetchableUrl(url);
-
-    // Fetch the ICS file server-side (avoids CORS)
-    let text: string;
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
-    try {
-      const res = await fetchCalendar(target, controller.signal);
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      text = await readBodyWithLimit(res, MAX_ICS_BYTES);
-    } catch (e) {
-      const message = e instanceof Error ? e.message : String(e);
-      throw new Error(`Failed to fetch calendar: ${message}`);
-    } finally {
-      clearTimeout(timeout);
-    }
-
-    if (!/BEGIN:VCALENDAR/i.test(text)) {
-      throw new Error("That URL did not return an iCalendar file");
-    }
-
-    const parsed = parseIcs(text, targetTz);
-    if (parsed.length === 0) {
-      throw new Error("No events found in the calendar file");
-    }
-
-    // Store feed and events (mutation lives in icsImportInternal.ts — plain Convex file)
-    await ctx.runMutation(internal.icsImportInternal.storeIcsData, {
-      userId,
-      feedUrl: url,
-      feedName: name,
-      events: parsed,
-    });
-
-    return { count: parsed.length };
+export const importIcsUrlInternal = internalAction({
+  args: {
+    userId: v.id("users"),
+    url: v.string(),
+    name: v.string(),
+    timezone: v.optional(v.string()),
+  },
+  handler: async (ctx, { userId, ...args }) => {
+    return await importIcsUrlForUser(ctx, userId, args);
   },
 });

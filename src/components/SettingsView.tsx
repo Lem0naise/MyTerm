@@ -4,16 +4,18 @@ import { AccountPanel, GuestAccountPanel } from "./AccountPanel";
 import { PageHeader, PageShell } from "./ui/PageShell";
 import { DataSettings } from "./settings/DataSettings";
 import { FocusSettings } from "./settings/FocusSettings";
+import { McpSettings } from "./settings/McpSettings";
 import { ModulesSettings } from "./settings/ModulesSettings";
 import { TimetableSettings } from "./settings/TimetableSettings";
 
-type Section = "timetable" | "modules" | "focus" | "data" | "account";
+type Section = "timetable" | "modules" | "focus" | "data" | "mcp" | "account";
 
 const SECTION_LABELS: Record<Section, string> = {
   timetable: "Timetable",
   modules: "Modules",
   focus: "Focus",
   data: "Data",
+  mcp: "MCP",
   account: "Account",
 };
 
@@ -30,8 +32,8 @@ export function SettingsView({
   );
 
   const sections: Section[] = isGuest
-    ? ["focus", "data", "account"]
-    : ["timetable", "modules", "focus", "data", "account"];
+    ? ["focus", "data", "mcp", "account"]
+    : ["timetable", "modules", "focus", "data", "mcp", "account"];
 
   return (
     <PageShell width="md">
@@ -66,6 +68,7 @@ export function SettingsView({
       {section === "modules" && !isGuest && <ModulesSettings />}
       {section === "focus" && <FocusSettings />}
       {section === "data" && <DataSettings />}
+      {section === "mcp" && <McpSettings />}
       {section === "account" &&
         (isGuest ? (
           <GuestAccountPanel onNavigateToAuth={onNavigateToAuth} />
