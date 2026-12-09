@@ -63,8 +63,24 @@ export function usePomoSessions() {
   const live = useQuery(api.pomo.list, isGuest ? "skip" : {});
   const cached = useLocalCache<PomoSession[]>("pomo:sessions", live);
   const addSession = useAddPomoSession();
-  const removeMutation = useMutation(api.pomo.remove);
-  const clearAllMutation = useMutation(api.pomo.clearAll);
+  const removeMutation = useMutation(api.pomo.remove).withOptimisticUpdate(
+    (localStore, args) => {
+      const current = localStore.getQuery(api.pomo.list, {});
+      if (!current) return;
+      localStore.setQuery(
+        api.pomo.list,
+        {},
+        current.filter((session) => session._id !== args.id),
+      );
+    },
+  );
+  const clearAllMutation = useMutation(api.pomo.clearAll).withOptimisticUpdate(
+    (localStore) => {
+      const current = localStore.getQuery(api.pomo.list, {});
+      if (!current) return;
+      localStore.setQuery(api.pomo.list, {}, []);
+    },
+  );
   const { push } = useToast();
 
   const removeSession = useCallback(

@@ -48,6 +48,12 @@ function buildBundle(env: Env): WorkerBundle {
     scopesSupported: SCOPES,
     clientIdMetadataDocumentEnabled: true,
     clientRegistrationEndpoint: "/oauth/register",
+    onError: ({ status, code, description, internal }) => {
+      console.warn(
+        `OAuth error response: ${status} ${code} - ${description}`,
+        internal ? JSON.stringify(internal) : "",
+      );
+    },
   });
 
   const mcpHandler = createMcpHandler(
@@ -220,6 +226,116 @@ async function handleAuthorizePost(
   return Response.redirect(redirectTo, 302);
 }
 
+function decodeFormComponent(value: string): string {
+  return decodeURIComponent(value.replace(/\+/g, "%20"));
+}
+
+function encodeFormComponent(value: string): string {
+  return encodeURIComponent(value).replace(/%20/g, "+");
+}
+
+/**
+ * Some OAuth clients (e.g. Poke) register with one client_secret transport
+ * (`client_secret_basic` or `client_secret_post`) and use the other during
+ * `refresh_token`, or send an empty `client_secret=""` for public (`none`)
+ * clients. Normalize the transport to match the client's registered method
+ * while still letting `OAuthAuthorizationServer` verify the secret.
+ */
+async function normalizeTokenRequest(
+  request: Request,
+  env: Env,
+  authServer: OAuthAuthorizationServer<Env>,
+): Promise<Request> {
+  const contentType = request.headers.get("Content-Type") ?? "";
+  if (!contentType.toLowerCase().includes("application/x-www-form-urlencoded")) {
+    return request;
+  }
+
+  const rawBody = await request.text();
+  const params = new URLSearchParams(rawBody);
+  const authHeader = request.headers.get("Authorization") ?? "";
+  const isBasic = /^Basic\s+/i.test(authHeader);
+  const hasBodyId = params.has("client_id");
+  const hasBodySecret = params.has("client_secret");
+
+  // Don't touch requests that mix auth methods; let authServer reject them.
+  if (isBasic && (hasBodyId || hasBodySecret)) {
+    return new Request(request.url, {
+      method: request.method,
+      headers: request.headers,
+      body: rawBody,
+    });
+  }
+
+  let clientId = "";
+  let clientSecret = "";
+  if (isBasic) {
+    try {
+      const decoded = atob(authHeader.replace(/^Basic\s+/i, "").trim());
+      const colon = decoded.indexOf(":");
+      if (colon !== -1) {
+        clientId = decodeFormComponent(decoded.slice(0, colon));
+        clientSecret = decodeFormComponent(decoded.slice(colon + 1));
+      }
+    } catch {
+      // Malformed Basic header; let authServer handle the error.
+    }
+  } else {
+    clientId = params.get("client_id") ?? "";
+    clientSecret = params.get("client_secret") ?? "";
+  }
+
+  if (clientId) {
+    const client = await authServer
+      .getOAuthApi(env)
+      .lookupClient(clientId)
+      .catch(() => null);
+    const registered = client?.tokenEndpointAuthMethod;
+
+    if (registered === "client_secret_basic" && !isBasic && clientSecret) {
+      params.delete("client_id");
+      params.delete("client_secret");
+      const headers = new Headers(request.headers);
+      headers.set(
+        "Authorization",
+        `Basic ${btoa(`${encodeFormComponent(clientId)}:${encodeFormComponent(clientSecret)}`)}`,
+      );
+      return new Request(request.url, {
+        method: request.method,
+        headers,
+        body: params.toString(),
+      });
+    }
+
+    if (registered === "client_secret_post" && isBasic && clientSecret) {
+      params.set("client_id", clientId);
+      params.set("client_secret", clientSecret);
+      const headers = new Headers(request.headers);
+      headers.delete("Authorization");
+      return new Request(request.url, {
+        method: request.method,
+        headers,
+        body: params.toString(),
+      });
+    }
+
+    if (registered === "none" && !isBasic && hasBodySecret && !clientSecret) {
+      params.delete("client_secret");
+      return new Request(request.url, {
+        method: request.method,
+        headers: request.headers,
+        body: params.toString(),
+      });
+    }
+  }
+
+  return new Request(request.url, {
+    method: request.method,
+    headers: request.headers,
+    body: rawBody,
+  });
+}
+
 export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
@@ -247,6 +363,11 @@ export default {
       url.pathname.startsWith("/.well-known/oauth-protected-resource")
     ) {
       return resourceServer.fetch(request, env, ctx);
+    }
+
+    if (url.pathname === "/oauth/token" && request.method === "POST") {
+      const normalized = await normalizeTokenRequest(request, env, authServer);
+      return authServer.fetch(normalized, env, ctx);
     }
 
     return authServer.fetch(request, env, ctx);

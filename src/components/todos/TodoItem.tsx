@@ -18,6 +18,7 @@ import {
   ClockIcon,
   EditIcon,
   GripIcon,
+  MoreVerticalIcon,
   PlayIcon,
   SunIcon,
   TrashIcon,
@@ -54,24 +55,24 @@ export function TodoItem({
   selected?: boolean;
   onSelect?: () => void;
 }) {
-  const [showSnooze, setShowSnooze] = useState(false);
-  const [snoozePos, setSnoozePos] = useState<{ top: number; right: number } | null>(null);
-  const snoozeBtnRef = useRef<HTMLButtonElement>(null);
+  const [showMenu, setShowMenu] = useState(false);
+  const [menuPos, setMenuPos] = useState<{ top: number; right: number } | null>(null);
+  const menuBtnRef = useRef<HTMLButtonElement>(null);
   const [completing, setCompleting] = useState(false);
   const completeTimer = useRef<number | null>(null);
   const today = useTodayLocal();
 
   useEffect(() => {
-    if (!showSnooze) return;
+    if (!showMenu) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
         event.stopPropagation();
-        setShowSnooze(false);
+        setShowMenu(false);
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [showSnooze]);
+  }, [showMenu]);
   const due = todo.dueDate ? formatDue(todo.dueDate) : null;
   const progress = computeProgress(todo);
   const cat = effectiveCategory(todo);
@@ -330,22 +331,14 @@ export function TodoItem({
         </div>
 
         {!todo.completed && !selectable && (
-          <div className="flex items-center gap-0.5 flex-shrink-0">
-            {onStartPomo && (
-              <button
-                type="button"
-                onClick={onStartPomo}
-                title="Start a pomo for this task"
-                aria-label={`Start focus timer for ${todo.title}`}
-                className="p-1 text-stone-300 hover:text-rose-500 hover:bg-rose-50 rounded transition-colors"
-              >
-                <PlayIcon />
-              </button>
-            )}
+          <div className="flex items-center gap-1 flex-shrink-0">
             {onToggleFocus && (
               <button
                 type="button"
-                onClick={onToggleFocus}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onToggleFocus();
+                }}
                 title={isFocus ? "Remove from My Day" : "Add to My Day"}
                 aria-label={
                   isFocus
@@ -353,122 +346,157 @@ export function TodoItem({
                     : `Add ${todo.title} to My Day`
                 }
                 aria-pressed={isFocus}
-                className={`p-1 rounded transition-colors ${
+                className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-bold border transition-colors ${
                   isFocus
-                    ? "text-amber-500 hover:bg-amber-50"
-                    : "text-stone-300 hover:text-amber-500 hover:bg-amber-50"
+                    ? "border-amber-300 bg-amber-100 text-amber-700 hover:bg-amber-200/80"
+                    : "border-amber-200/90 bg-amber-50/70 text-amber-700 hover:bg-amber-100 hover:border-amber-300"
                 }`}
               >
-                <SunIcon filled={isFocus} />
+                <SunIcon filled={isFocus} className="w-3.5 h-3.5 text-amber-500" />
+                <span>My Day</span>
               </button>
             )}
-            {onSnooze && (
+            {(onStartPomo || onSnooze || onEdit || onDelete) && (
               <div className="relative" data-no-open>
                 <button
-                  ref={snoozeBtnRef}
+                  ref={menuBtnRef}
                   type="button"
-                  onClick={() => {
-                    setShowSnooze((open) => {
-                      if (!open && snoozeBtnRef.current) {
-                        const rect = snoozeBtnRef.current.getBoundingClientRect();
-                        const menuHeight = snoozed ? 176 : 140;
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setShowMenu((open) => {
+                      if (!open && menuBtnRef.current) {
+                        const rect = menuBtnRef.current.getBoundingClientRect();
+                        const menuHeight =
+                          (onStartPomo ? 36 : 0) +
+                          (onEdit ? 36 : 0) +
+                          (onSnooze ? (snoozed ? 168 : 136) : 0) +
+                          (onDelete ? 44 : 0) +
+                          16;
                         const fitsBelow = rect.bottom + 4 + menuHeight < window.innerHeight;
-                        setSnoozePos({
-                          top: fitsBelow ? rect.bottom + 4 : Math.max(8, rect.top - menuHeight - 4),
+                        setMenuPos({
+                          top: fitsBelow
+                            ? rect.bottom + 4
+                            : Math.max(8, rect.top - menuHeight - 4),
                           right: Math.max(8, window.innerWidth - rect.right),
                         });
                       }
                       return !open;
                     });
                   }}
-                  title="Snooze"
-                  aria-label={`Snooze ${todo.title}`}
-                  aria-expanded={showSnooze}
+                  title="Task actions"
+                  aria-label={`More actions for ${todo.title}`}
+                  aria-expanded={showMenu}
                   aria-haspopup="menu"
-                  className={`p-1 rounded transition-colors ${
-                    snoozed
-                      ? "text-lavender-500 hover:bg-lavender-50"
-                      : "text-stone-300 hover:text-lavender-500 hover:bg-lavender-50"
-                  }`}
+                  className="p-1.5 text-stone-400 hover:text-stone-600 hover:bg-cream-100 rounded-lg transition-colors"
                 >
-                  <ClockIcon />
+                  <MoreVerticalIcon className="w-4 h-4" />
                 </button>
-                {showSnooze &&
-                  snoozePos &&
+                {showMenu &&
+                  menuPos &&
                   createPortal(
                     <>
                       <div
                         className="fixed inset-0 z-[70]"
                         onClick={(e) => {
                           e.stopPropagation();
-                          setShowSnooze(false);
+                          setShowMenu(false);
                         }}
                       />
                       <div
                         role="menu"
-                        aria-label="Snooze options"
-                        style={{ top: snoozePos.top, right: snoozePos.right }}
-                        className="fixed z-[80] w-36 bg-white border border-cream-200 rounded-xl shadow-lg p-1"
+                        aria-label={`Actions for ${todo.title}`}
+                        style={{ top: menuPos.top, right: menuPos.right }}
+                        className="fixed z-[80] w-44 bg-white border border-cream-200 rounded-xl shadow-lg p-1.5 space-y-0.5"
                       >
-                        <p className="text-[9px] font-bold uppercase tracking-wider text-stone-400 px-2 py-1">
-                          Snooze until
-                        </p>
-                        {SNOOZE_PRESETS.map((p) => (
-                          <button
-                            key={p.label}
-                            type="button"
-                            role="menuitem"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              onSnooze(addDaysLocal(today, p.days));
-                              setShowSnooze(false);
-                            }}
-                            className="w-full text-left px-2 py-1.5 text-xs font-semibold text-stone-600 hover:bg-cream-100 rounded-lg"
-                          >
-                            {p.label}
-                          </button>
-                        ))}
-                        {snoozed && (
+                        {onStartPomo && (
                           <button
                             type="button"
                             role="menuitem"
                             onClick={(e) => {
                               e.stopPropagation();
-                              onSnooze(undefined);
-                              setShowSnooze(false);
+                              setShowMenu(false);
+                              onStartPomo();
                             }}
-                            className="w-full text-left px-2 py-1.5 text-xs font-semibold text-rose-500 hover:bg-rose-50 rounded-lg"
+                            className="w-full flex items-center gap-2 text-left px-2 py-1.5 text-xs font-semibold text-stone-700 hover:bg-rose-50 hover:text-rose-600 rounded-lg transition-colors"
                           >
-                            Clear snooze
+                            <PlayIcon className="w-3.5 h-3.5 text-rose-400" />
+                            <span>Start focus</span>
                           </button>
+                        )}
+                        {onEdit && (
+                          <button
+                            type="button"
+                            role="menuitem"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setShowMenu(false);
+                              onEdit();
+                            }}
+                            className="w-full flex items-center gap-2 text-left px-2 py-1.5 text-xs font-semibold text-stone-700 hover:bg-cream-100 rounded-lg transition-colors"
+                          >
+                            <EditIcon className="w-3.5 h-3.5 text-stone-400" />
+                            <span>Edit task</span>
+                          </button>
+                        )}
+                        {onSnooze && (
+                          <div className={onStartPomo || onEdit ? "pt-1 mt-1 border-t border-cream-100" : ""}>
+                            <p className="flex items-center gap-1.5 text-[9px] font-bold uppercase tracking-wider text-stone-400 px-2 py-1">
+                              <ClockIcon className="w-3 h-3 text-lavender-400" />
+                              <span>Snooze until</span>
+                            </p>
+                            {SNOOZE_PRESETS.map((p) => (
+                              <button
+                                key={p.label}
+                                type="button"
+                                role="menuitem"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  onSnooze(addDaysLocal(today, p.days));
+                                  setShowMenu(false);
+                                }}
+                                className="w-full text-left px-2 py-1.5 text-xs font-semibold text-stone-600 hover:bg-lavender-50 hover:text-lavender-600 rounded-lg transition-colors"
+                              >
+                                {p.label}
+                              </button>
+                            ))}
+                            {snoozed && (
+                              <button
+                                type="button"
+                                role="menuitem"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  onSnooze(undefined);
+                                  setShowMenu(false);
+                                }}
+                                className="w-full text-left px-2 py-1.5 text-xs font-semibold text-rose-500 hover:bg-rose-50 rounded-lg transition-colors"
+                              >
+                                Clear snooze
+                              </button>
+                            )}
+                          </div>
+                        )}
+                        {onDelete && (
+                          <div className={onStartPomo || onEdit || onSnooze ? "pt-1 mt-1 border-t border-cream-100" : ""}>
+                            <button
+                              type="button"
+                              role="menuitem"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setShowMenu(false);
+                                onDelete();
+                              }}
+                              className="w-full flex items-center gap-2 text-left px-2 py-1.5 text-xs font-semibold text-rose-500 hover:bg-rose-50 rounded-lg transition-colors"
+                            >
+                              <TrashIcon className="w-3.5 h-3.5" />
+                              <span>Delete</span>
+                            </button>
+                          </div>
                         )}
                       </div>
                     </>,
                     document.body,
                   )}
               </div>
-            )}
-            {onEdit && (
-              <button
-                type="button"
-                onClick={onEdit}
-                title="Edit task"
-                aria-label={`Edit ${todo.title}`}
-                className="p-1 text-stone-300 hover:text-rose-500 rounded hover:bg-rose-50 transition-colors"
-              >
-                <EditIcon />
-              </button>
-            )}
-            {onDelete && (
-              <button
-                type="button"
-                onClick={onDelete}
-                title="Delete task"
-                aria-label={`Delete ${todo.title}`}
-                className="p-1 text-stone-300 hover:text-rose-500 rounded hover:bg-rose-50 transition-colors"
-              >
-                <TrashIcon />
-              </button>
             )}
           </div>
         )}
