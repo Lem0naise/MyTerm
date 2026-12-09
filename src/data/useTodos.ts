@@ -1,5 +1,7 @@
 import { useCallback, useMemo } from "react";
 import { useMutation, useQuery } from "convex/react";
+import type { OptimisticLocalStore } from "convex/browser";
+import type { FunctionReturnType } from "convex/server";
 import { api } from "../../convex/_generated/api";
 import type { Id } from "../../convex/_generated/dataModel";
 import { useGuest } from "../hooks/useGuestMode";
@@ -13,6 +15,86 @@ import type {
 } from "../lib/types";
 import { useGuestTodos } from "./guestTodos";
 import { errorMessage, useToast } from "./toastContext";
+
+type TodoListResult = NonNullable<FunctionReturnType<typeof api.todos.list>>;
+
+const TODO_LIST_ARGS = [
+  { includeCompleted: true },
+  { includeCompleted: false },
+] as const;
+
+function patchTodoLists(
+  localStore: OptimisticLocalStore,
+  updater: (todos: TodoListResult, includeCompleted: boolean) => TodoListResult,
+) {
+  for (const args of TODO_LIST_ARGS) {
+    const current = localStore.getQuery(api.todos.list, args);
+    if (!current) continue;
+    localStore.setQuery(api.todos.list, args, updater(current, args.includeCompleted));
+  }
+}
+
+function optimisticComplete(
+  localStore: OptimisticLocalStore,
+  args: { id: Id<"todos">; completed: boolean },
+) {
+  const now = Date.now();
+  patchTodoLists(localStore, (todos, includeCompleted) => {
+    if (!includeCompleted && args.completed) {
+      return todos.filter((todo) => todo._id !== args.id);
+    }
+    return todos.map((todo) =>
+      todo._id === args.id
+        ? {
+            ...todo,
+            completed: args.completed,
+            completedAt: args.completed ? now : undefined,
+          }
+        : todo,
+    );
+  });
+}
+
+function optimisticUpdateSubTasks(
+  localStore: OptimisticLocalStore,
+  args: { id: Id<"todos">; subTasks: SubTask[] },
+) {
+  const allDone =
+    args.subTasks.length > 0 && args.subTasks.every((step) => step.done);
+  const now = Date.now();
+  patchTodoLists(localStore, (todos, includeCompleted) => {
+    if (!includeCompleted && allDone) {
+      return todos.filter((todo) => todo._id !== args.id);
+    }
+    return todos.map((todo) =>
+      todo._id === args.id
+        ? {
+            ...todo,
+            subTasks: args.subTasks,
+            ...(allDone ? { completed: true, completedAt: now } : {}),
+          }
+        : todo,
+    );
+  });
+}
+
+function optimisticSetFocus(
+  localStore: OptimisticLocalStore,
+  args: { id: Id<"todos">; focusDate?: string },
+) {
+  const now = Date.now();
+  patchTodoLists(localStore, (todos) =>
+    todos.map((todo) =>
+      todo._id === args.id
+        ? {
+            ...todo,
+            focusDate: args.focusDate,
+            focusOrder: args.focusDate ? now : undefined,
+          }
+        : todo,
+    ),
+  );
+}
 
 export interface TodoActions {
   create: (input: TodoInput) => Promise<boolean>;
@@ -47,18 +129,151 @@ export function useTodos(options: { includeCompleted?: boolean } = {}) {
   const { push } = useToast();
 
   const createMutation = useMutation(api.todos.create);
-  const updateMutation = useMutation(api.todos.update);
-  const completeMutation = useMutation(api.todos.complete);
-  const removeMutation = useMutation(api.todos.remove);
-  const reorderMutation = useMutation(api.todos.reorder);
-  const subTasksMutation = useMutation(api.todos.updateSubTasks);
-  const progressMutation = useMutation(api.todos.updateProgress);
-  const estimateMutation = useMutation(api.todos.setEstimate);
-  const focusMutation = useMutation(api.todos.setFocus);
-  const reorderFocusMutation = useMutation(api.todos.reorderFocus);
-  const snoozeMutation = useMutation(api.todos.snooze);
-  const bulkUpdateMutation = useMutation(api.todos.bulkUpdate);
-  const bulkRemoveMutation = useMutation(api.todos.bulkRemove);
+  const updateMutation = useMutation(api.todos.update).withOptimisticUpdate(
+    (localStore, args) => {
+      patchTodoLists(localStore, (todos) =>
+        todos.map((todo) => {
+          if (todo._id !== args.id) return todo;
+          const next = { ...todo };
+          if (args.title !== undefined) next.title = args.title.trim();
+          if (args.description !== undefined) {
+            next.description = args.description?.trim() || undefined;
+          }
+          if (args.dueDate !== undefined) {
+            next.dueDate = args.dueDate?.trim() || undefined;
+          }
+          if (args.highPriority !== undefined) next.highPriority = args.highPriority;
+          if (args.category !== undefined) next.category = args.category ?? undefined;
+          if (args.subTasks !== undefined) next.subTasks = args.subTasks;
+          if (args.manualProgress !== undefined) {
+            next.manualProgress = Math.min(100, Math.max(0, Math.round(args.manualProgress)));
+          }
+          if (args.estimateMinutes !== undefined) {
+            next.estimateMinutes =
+              args.estimateMinutes && args.estimateMinutes > 0
+                ? Math.round(args.estimateMinutes)
+                : undefined;
+          }
+          if (args.focusDate !== undefined) {
+            next.focusDate = args.focusDate?.trim() || undefined;
+            if (!next.focusDate) next.focusOrder = undefined;
+          }
+          if (args.focusOrder !== undefined) next.focusOrder = args.focusOrder;
+          if (args.snoozedUntil !== undefined) {
+            next.snoozedUntil = args.snoozedUntil?.trim() || undefined;
+          }
+          return next;
+        }),
+      );
+    },
+  );
+  const completeMutation = useMutation(api.todos.complete).withOptimisticUpdate(
+    optimisticComplete,
+  );
+  const removeMutation = useMutation(api.todos.remove).withOptimisticUpdate(
+    (localStore, args) => {
+      patchTodoLists(localStore, (todos) =>
+        todos.filter((todo) => todo._id !== args.id),
+      );
+    },
+  );
+  const reorderMutation = useMutation(api.todos.reorder).withOptimisticUpdate(
+    (localStore, args) => {
+      const orderById = new Map(args.updates.map((u) => [u.id, u.manualOrder]));
+      patchTodoLists(localStore, (todos) =>
+        todos.map((todo) => {
+          const manualOrder = orderById.get(todo._id);
+          return manualOrder !== undefined ? { ...todo, manualOrder } : todo;
+        }),
+      );
+    },
+  );
+  const subTasksMutation = useMutation(
+    api.todos.updateSubTasks,
+  ).withOptimisticUpdate(optimisticUpdateSubTasks);
+  const progressMutation = useMutation(
+    api.todos.updateProgress,
+  ).withOptimisticUpdate((localStore, args) => {
+    const manualProgress = Math.min(100, Math.max(0, Math.round(args.manualProgress)));
+    patchTodoLists(localStore, (todos) =>
+      todos.map((todo) =>
+        todo._id === args.id ? { ...todo, manualProgress } : todo,
+      ),
+    );
+  });
+  const estimateMutation = useMutation(api.todos.setEstimate).withOptimisticUpdate(
+    (localStore, args) => {
+      const estimateMinutes =
+        args.minutes !== null && args.minutes > 0
+          ? Math.round(args.minutes)
+          : undefined;
+      patchTodoLists(localStore, (todos) =>
+        todos.map((todo) =>
+          todo._id === args.id ? { ...todo, estimateMinutes } : todo,
+        ),
+      );
+    },
+  );
+  const focusMutation = useMutation(api.todos.setFocus).withOptimisticUpdate(
+    optimisticSetFocus,
+  );
+  const reorderFocusMutation = useMutation(
+    api.todos.reorderFocus,
+  ).withOptimisticUpdate((localStore, args) => {
+    const orderById = new Map(args.updates.map((u) => [u.id, u.focusOrder]));
+    patchTodoLists(localStore, (todos) =>
+      todos.map((todo) => {
+        const focusOrder = orderById.get(todo._id);
+        return focusOrder !== undefined ? { ...todo, focusOrder } : todo;
+      }),
+    );
+  });
+  const snoozeMutation = useMutation(api.todos.snooze).withOptimisticUpdate(
+    (localStore, args) => {
+      patchTodoLists(localStore, (todos) =>
+        todos.map((todo) =>
+          todo._id === args.id
+            ? {
+                ...todo,
+                snoozedUntil: args.until,
+                ...(args.until ? { focusDate: undefined, focusOrder: undefined } : {}),
+              }
+            : todo,
+        ),
+      );
+    },
+  );
+  const bulkUpdateMutation = useMutation(api.todos.bulkUpdate).withOptimisticUpdate(
+    (localStore, args) => {
+      const byId = new Map(args.updates.map((u) => [u.id, u]));
+      patchTodoLists(localStore, (todos) =>
+        todos.map((todo) => {
+          const edit = byId.get(todo._id);
+          if (!edit) return todo;
+          const next = { ...todo };
+          if (edit.dueDate !== undefined) next.dueDate = edit.dueDate ?? undefined;
+          if (edit.highPriority !== undefined) next.highPriority = edit.highPriority;
+          if (edit.category !== undefined) next.category = edit.category ?? undefined;
+          if (edit.snoozedUntil !== undefined) {
+            next.snoozedUntil = edit.snoozedUntil ?? undefined;
+          }
+          if (edit.focusDate !== undefined) {
+            next.focusDate = edit.focusDate ?? undefined;
+            if (edit.focusDate === null) next.focusOrder = undefined;
+          }
+          return next;
+        }),
+      );
+    },
+  );
+  const bulkRemoveMutation = useMutation(api.todos.bulkRemove).withOptimisticUpdate(
+    (localStore, args) => {
+      const removed = new Set(args.ids);
+      patchTodoLists(localStore, (todos) =>
+        todos.filter((todo) => !removed.has(todo._id)),
+      );
+    },
+  );
 
   const run = useCallback(
     async (action: () => Promise<unknown>, fallback: string): Promise<boolean> => {

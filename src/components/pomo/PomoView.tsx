@@ -38,7 +38,7 @@ import { getTodayLocal } from "../../lib/date";
 import { selectMyDay } from "../../lib/tasks";
 import type { Todo } from "../../lib/types";
 import { FloatingPomo } from "./FloatingPomo";
-import { MyDayPanel, MyDayTaskPicker } from "./MyDayPanel";
+import { MyDayTaskPicker } from "./MyDayPanel";
 import { TaskDragChip } from "./TaskChip";
 import { CyclePalette } from "./CyclePalette";
 import {
@@ -201,6 +201,8 @@ export function PomoView({
           addSession={addSession}
           settings={settings}
           sessions={sessions}
+          todos={todos ?? []}
+          modules={modules}
           myDayTasks={myDayTasks}
           myDayLoading={todosLoading}
           onGoToTodos={onGoToTodos}
@@ -720,6 +722,8 @@ function TimerView({
   addSession,
   settings,
   sessions,
+  todos,
+  modules,
   myDayTasks,
   myDayLoading,
   onGoToTodos,
@@ -735,6 +739,8 @@ function TimerView({
   addSession: AddSessionFn;
   settings: PomoSettings;
   sessions: PomoSession[];
+  todos: Todo[];
+  modules: { _id: string; name: string }[];
   myDayTasks: MyDayTask[];
   myDayLoading: boolean;
   onGoToTodos?: () => void;
@@ -749,8 +755,10 @@ function TimerView({
   const timer = getTimerInstance();
   const prevPhaseRef = useRef<number | null>(null);
   const [, forceRender] = useState(0);
-  const [armedTaskId, setArmedTaskId] = useState<string | null>(null);
+  const [customPhaseIdx, setCustomPhaseIdx] = useState<number | null>(null);
   const [activeTaskId, setActiveTaskId] = useState<string | null>(null);
+  // Ignore the click that follows a drag, so dropping a task doesn't also add it.
+  const suppressTapUntilRef = useRef(0);
 
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 6 } }),
@@ -788,12 +796,20 @@ function TimerView({
     );
   }
 
+  const subjectOptions = [
+    ...new Set([
+      ...modules.map((m) => m.name),
+      ...todos.flatMap((t) => (t.moduleName ? [t.moduleName] : [])),
+      ...timer.cyclePhases.flatMap((p) => (p.taskTopic ? [p.taskTopic] : [])),
+    ]),
+  ].sort();
+
   const assignPhaseTask = (phaseIndex: number, taskId: string) => {
     const task = myDayById.get(taskId);
     if (!task) return;
     if (!timer.updatePhaseTask(phaseIndex, task.moduleName || task.title, task.title, task._id)) return;
     persist();
-    setArmedTaskId(null);
+    setCustomPhaseIdx(null);
     forceRender((n) => n + 1);
   };
 
@@ -803,12 +819,38 @@ function TimerView({
     forceRender((n) => n + 1);
   };
 
+  const updatePhaseCustomLabel = (phaseIndex: number, topic: string, name: string) => {
+    if (!timer.updatePhaseTask(phaseIndex, topic, name, undefined)) return;
+    persist();
+    forceRender((n) => n + 1);
+  };
+
+  const addTaskToQueue = (taskId: string) => {
+    if (Date.now() < suppressTapUntilRef.current) return;
+    const task = myDayById.get(taskId);
+    if (!task) return;
+    timer.addFutureTaskPhase(task, settings.work);
+    persist();
+    setCustomPhaseIdx(null);
+    forceRender((n) => n + 1);
+  };
+
+  const addBreakToQueue = (type: "short-break" | "long-break") => {
+    const dur = type === "short-break" ? settings.shortBreak : settings.longBreak;
+    timer.appendPhase(type, dur);
+    persist();
+    setCustomPhaseIdx(null);
+    forceRender((n) => n + 1);
+  };
+
   const handleDragStart = (event: DragStartEvent) => {
     const taskId = event.active.data.current?.taskId;
     if (typeof taskId === "string") setActiveTaskId(taskId);
+    suppressTapUntilRef.current = Date.now() + 500;
   };
 
   const handleDragEnd = (event: DragEndEvent) => {
+    suppressTapUntilRef.current = Date.now() + 500;
     setActiveTaskId(null);
     const taskId = event.active.data.current?.taskId;
     const data = event.over?.data.current as
@@ -879,17 +921,35 @@ function TimerView({
     showToast("Break started!", "success");
   };
 
-  const handleAddBlock = (type: "work" | "short-break" | "long-break") => {
-    const dur = type === "work" ? settings.work : type === "short-break" ? settings.shortBreak : settings.longBreak;
-    timer.appendPhase(type, dur);
+  const handleAddEmptyWork = () => {
+    timer.appendPhase("work", settings.work);
     persist();
-    forceRender(n => n + 1);
+    setCustomPhaseIdx(null);
+    forceRender((n) => n + 1);
+  };
+
+  const handleMoveFuture = (idx: number, dir: -1 | 1) => {
+    if (!timer.swapFuturePhases(idx, idx + dir)) return;
+    persist();
+    setCustomPhaseIdx((prev) =>
+      prev === idx ? idx + dir : prev === idx + dir ? idx : prev,
+    );
+    forceRender((n) => n + 1);
+  };
+
+  const handleDurationChange = (idx: number, nextMinutes: number) => {
+    if (!timer.updatePhaseDuration(idx, nextMinutes)) return;
+    persist();
+    forceRender((n) => n + 1);
   };
 
   const handleRemoveFuture = (idx: number) => {
-    timer.removeFuturePhase(idx);
+    if (!timer.removeFuturePhase(idx)) return;
     persist();
-    forceRender(n => n + 1);
+    setCustomPhaseIdx((prev) =>
+      prev === null ? null : prev === idx ? null : prev > idx ? prev - 1 : prev,
+    );
+    forceRender((n) => n + 1);
   };
 
   const togglePause = () => {
@@ -998,27 +1058,23 @@ function TimerView({
             </button>
           </div>
 
-          {/* Future phases timeline */}
-          <PhaseTimeline
+          {/* Upcoming phases vertical scrollable list */}
+          <UpcomingQueue
             timer={timer}
-            armedTaskId={armedTaskId}
-            onRemoveFuture={handleRemoveFuture}
-            onAssignTask={assignPhaseTask}
+            myDayById={myDayById}
+            customPhaseIdx={customPhaseIdx}
+            subjectOptions={subjectOptions}
+            onMove={handleMoveFuture}
+            onRemove={handleRemoveFuture}
+            onDuration={handleDurationChange}
+            onToggleCustom={(idx) =>
+              setCustomPhaseIdx((prev) => (prev === idx ? null : idx))
+            }
             onClearTask={clearPhaseTask}
+            onCustomLabel={updatePhaseCustomLabel}
+            onCloseCustom={() => setCustomPhaseIdx(null)}
+            onAddEmptyWork={handleAddEmptyWork}
           />
-
-          {/* Inline block management */}
-          <div className="flex gap-2 justify-center flex-wrap">
-            <button onClick={() => handleAddBlock("work")} className="px-3 py-1.5 text-[10px] font-bold border-2 border-dashed border-rose-300 text-rose-400 rounded-lg hover:bg-rose-50 transition-colors">
-              + Work
-            </button>
-            <button onClick={() => handleAddBlock("short-break")} className="px-3 py-1.5 text-[10px] font-bold border-2 border-dashed border-mint-300 text-mint-500 rounded-lg hover:bg-mint-50 transition-colors">
-              + Break
-            </button>
-            <button onClick={() => handleAddBlock("long-break")} className="px-3 py-1.5 text-[10px] font-bold border-2 border-dashed border-mint-300 text-mint-500 rounded-lg hover:bg-mint-50 transition-colors">
-              + Long Break
-            </button>
-          </div>
 
           {/* Today's session log */}
           <SessionLog sessions={sessions} />
@@ -1044,11 +1100,12 @@ function TimerView({
           </div>
         </div>
 
-        <MyDayPanel
+        <CyclePalette
           tasks={myDayTasks}
           assignedLabels={assignedLabels}
-          armedTaskId={armedTaskId}
-          onArmTask={setArmedTaskId}
+          onTaskTap={addTaskToQueue}
+          onAddBreak={addBreakToQueue}
+          breakMinutes={{ short: settings.shortBreak, long: settings.longBreak }}
           onGoToTodos={onGoToTodos}
           loading={myDayLoading}
           className="lg:sticky lg:top-4"
@@ -1109,181 +1166,156 @@ function SessionLog({ sessions }: { sessions: PomoSession[] }) {
   );
 }
 
-function PhaseTimeline({
+function UpcomingQueue({
   timer,
-  armedTaskId,
-  onRemoveFuture,
-  onAssignTask,
+  myDayById,
+  customPhaseIdx,
+  subjectOptions,
+  onMove,
+  onRemove,
+  onDuration,
+  onToggleCustom,
   onClearTask,
+  onCustomLabel,
+  onCloseCustom,
+  onAddEmptyWork,
 }: {
-  timer: ReturnType<typeof getTimerInstance>;
-  armedTaskId: string | null;
-  onRemoveFuture: (idx: number) => void;
-  onAssignTask: (phaseIndex: number, taskId: string) => void;
-  onClearTask: (phaseIndex: number) => void;
+  timer: NonNullable<ReturnType<typeof getTimerInstance>>;
+  myDayById: Map<string, MyDayTask>;
+  customPhaseIdx: number | null;
+  subjectOptions: string[];
+  onMove: (idx: number, dir: -1 | 1) => void;
+  onRemove: (idx: number) => void;
+  onDuration: (idx: number, dur: number) => void;
+  onToggleCustom: (idx: number) => void;
+  onClearTask: (idx: number) => void;
+  onCustomLabel: (idx: number, topic: string, name: string) => void;
+  onCloseCustom: () => void;
+  onAddEmptyWork: () => void;
 }) {
-  const dragRef = useRef<{
-    type: "resize-right" | "resize-left" | "reorder";
-    phaseIdx: number;
-    startX: number;
-    startDuration: number;
-    startOrderIdx: number;
-  } | null>(null);
-  const [dragOverIdx, setDragOverIdx] = useState<number | null>(null);
-  const dragOverIdxRef = useRef<number | null>(null);
+  const future = timer.cyclePhases.slice(timer.currentPhaseIndex + 1);
+  const remainingMinutes = future.reduce((sum, p) => sum + p.duration, 0);
 
-  if (!timer || !timer.cyclePhases.length) return null;
-  const t = timer;
-  const future = t.cyclePhases.slice(t.currentPhaseIndex + 1);
-  if (future.length === 0) return null;
-
-  const PX_PER_MIN = 8;
-
-  const workOrdinalAt = (idx: number) =>
-    t.cyclePhases.slice(0, idx + 1).filter((p) => p.type === "work").length;
-
-  const phases = future.map((phase, relativeIdx) => {
-    const prevDurations = future.slice(0, relativeIdx).reduce((s, p) => s + p.duration, 0);
-    const idx = t.currentPhaseIndex + 1 + relativeIdx;
-    const baseMs = t.getPhaseEndTime()?.getTime() ?? new Date().getTime();
-    const blockEndMs = baseMs + (prevDurations + phase.duration) * 60 * 1000;
+  const baseMs = timer.getPhaseEndTime()?.getTime() ?? new Date().getTime();
+  const rows = future.map((phase, relativeIdx) => {
+    const idx = timer.currentPhaseIndex + 1 + relativeIdx;
+    const elapsedMins = future
+      .slice(0, relativeIdx + 1)
+      .reduce((sum, p) => sum + p.duration, 0);
     return {
       phase,
       idx,
       relativeIdx,
-      endTime: new Date(blockEndMs),
-      workLabel: `W${workOrdinalAt(idx)}`,
+      endTime: new Date(baseMs + elapsedMins * 60 * 1000),
     };
   });
 
-  const handlePointerMove = (e: React.PointerEvent) => {
-    const drag = dragRef.current;
-    if (!drag) return;
-    if (drag.type === "resize-right" || drag.type === "resize-left") {
-      const deltaPx = e.clientX - drag.startX;
-      const deltaMin = Math.round(deltaPx / PX_PER_MIN);
-      const sign = drag.type === "resize-left" ? -1 : 1;
-      t.updatePhaseDuration(drag.phaseIdx, Math.max(1, drag.startDuration + deltaMin * sign));
-    } else if (drag.type === "reorder") {
-      const deltaPx = e.clientX - drag.startX;
-      const movedSlots = Math.round(deltaPx / 80);
-      const newIdx = Math.max(0, Math.min(future.length - 1, drag.startOrderIdx + movedSlots));
-      if (newIdx !== drag.startOrderIdx) {
-        dragOverIdxRef.current = newIdx;
-        setDragOverIdx(newIdx);
-      } else {
-        dragOverIdxRef.current = null;
-        setDragOverIdx(null);
-      }
-    }
-  };
-
-  const handlePointerEnd = () => {
-    const drag = dragRef.current;
-    const overIdx = dragOverIdxRef.current;
-    if (drag?.type === "reorder" && overIdx !== null && overIdx !== drag.startOrderIdx) {
-      const fromIdx = t.currentPhaseIndex + 1 + drag.startOrderIdx;
-      const toIdx = t.currentPhaseIndex + 1 + overIdx;
-      t.swapFuturePhases(fromIdx, toIdx);
-    }
-    if (drag) persist();
-    dragRef.current = null;
-    dragOverIdxRef.current = null;
-    setDragOverIdx(null);
-  };
-
-  const handlePointerDown = (
-    e: React.PointerEvent,
-    type: "resize-right" | "resize-left" | "reorder",
-    phaseIdx: number,
-    relativeIdx: number,
-  ) => {
-    e.stopPropagation();
-    const phase = future[relativeIdx];
-    dragRef.current = { type, phaseIdx, startX: e.clientX, startDuration: phase.duration, startOrderIdx: relativeIdx };
-    try {
-      (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
-    } catch {
-      // Synthetic pointer events may not support capture.
-    }
-  };
-
   return (
-    <div>
-      {/* Current phase */}
-      {t.phase && (
-        <div className="flex items-center justify-center gap-2 mb-2 text-[10px]">
-          <span className={`font-bold uppercase tracking-wider ${t.phase.type === "work" ? "text-rose-500" : "text-mint-500"}`}>
-            {t.phase.type === "work" ? "Now" : "Now"}
-          </span>
-          <span className="font-bold text-stone-500">
-            {t.phase.label} — {t.phase.duration}m
-          </span>
-          {t.phase.taskName && (
-            <span className="text-rose-400 truncate max-w-[120px]">{t.phase.taskName}</span>
+    <div className="bg-white rounded-xl border border-cream-200 p-3 space-y-2 text-left">
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2 min-w-0">
+          <p className="text-xs font-bold text-stone-400 uppercase tracking-wider">
+            Upcoming
+          </p>
+          {future.length > 0 && (
+            <span className="text-[10px] font-bold text-stone-400">
+              {future.length} {future.length === 1 ? "block" : "blocks"} · {remainingMinutes}m
+            </span>
           )}
         </div>
+        {timer.phase && (
+          <div className="flex items-center gap-1.5 text-[10px] min-w-0">
+            <span
+              className={`font-bold uppercase tracking-wider flex-shrink-0 ${
+                timer.phase.type === "work" ? "text-rose-500" : "text-mint-500"
+              }`}
+            >
+              Now
+            </span>
+            <span className="font-bold text-stone-500 truncate">
+              {timer.phase.label} · {timer.phase.duration}m
+            </span>
+          </div>
+        )}
+      </div>
+
+      {rows.length === 0 ? (
+        <p className="text-xs text-stone-400 text-center py-4">
+          No upcoming blocks — tap a task or break on the right to queue more
+        </p>
+      ) : (
+        <div className="max-h-72 overflow-y-auto space-y-1 pr-0.5">
+          {rows.map(({ phase, idx, relativeIdx, endTime }) => (
+            <UpcomingPhaseRow
+              key={idx}
+              phase={phase}
+              idx={idx}
+              relativeIdx={relativeIdx}
+              totalFuture={rows.length}
+              endTime={endTime}
+              selectedTask={phase.taskId ? myDayById.get(phase.taskId) : undefined}
+              customOpen={customPhaseIdx === idx}
+              subjectOptions={subjectOptions}
+              onMove={onMove}
+              onRemove={onRemove}
+              onDuration={onDuration}
+              onToggleCustom={onToggleCustom}
+              onClear={onClearTask}
+              onCustomLabel={onCustomLabel}
+              onCloseCustom={onCloseCustom}
+            />
+          ))}
+        </div>
       )}
-      <p className="text-[10px] font-bold text-stone-400 uppercase tracking-wider mb-2 text-center">
-        Upcoming{future.length === 0 ? " — nothing scheduled" : ""}
-      </p>
-      <div className="flex gap-2 flex-wrap justify-center">
-        {phases.map(({ phase, idx, relativeIdx, endTime, workLabel }) => (
-          <FuturePhaseCard
-            key={idx}
-            phase={phase}
-            idx={idx}
-            relativeIdx={relativeIdx}
-            endTime={endTime}
-            workLabel={workLabel}
-            armedTaskId={armedTaskId}
-            isReorderTarget={dragOverIdx === relativeIdx}
-            onPointerStart={handlePointerDown}
-            onPointerMove={handlePointerMove}
-            onPointerEnd={handlePointerEnd}
-            onRemove={onRemoveFuture}
-            onAssign={onAssignTask}
-            onClear={onClearTask}
-          />
-        ))}
+
+      <div className="flex gap-2 flex-wrap pt-1 border-t border-cream-100">
+        <button
+          type="button"
+          onClick={onAddEmptyWork}
+          className="px-2.5 py-1 text-[10px] font-bold border-2 border-dashed border-rose-300 text-rose-400 rounded-lg hover:bg-rose-50 transition-colors"
+        >
+          + Empty work
+        </button>
+        <span className="text-[10px] text-stone-300 self-center">
+          Breaks are in the cycle palette
+        </span>
       </div>
     </div>
   );
 }
 
-function FuturePhaseCard({
+function UpcomingPhaseRow({
   phase,
   idx,
   relativeIdx,
+  totalFuture,
   endTime,
-  workLabel,
-  armedTaskId,
-  isReorderTarget,
-  onPointerStart,
-  onPointerMove,
-  onPointerEnd,
+  selectedTask,
+  customOpen,
+  subjectOptions,
+  onMove,
   onRemove,
-  onAssign,
+  onDuration,
+  onToggleCustom,
   onClear,
+  onCustomLabel,
+  onCloseCustom,
 }: {
   phase: TimerPhase;
   idx: number;
   relativeIdx: number;
+  totalFuture: number;
   endTime: Date;
-  workLabel: string;
-  armedTaskId: string | null;
-  isReorderTarget: boolean;
-  onPointerStart: (
-    e: React.PointerEvent,
-    type: "resize-right" | "resize-left" | "reorder",
-    phaseIdx: number,
-    relativeIdx: number,
-  ) => void;
-  onPointerMove: (e: React.PointerEvent) => void;
-  onPointerEnd: () => void;
+  selectedTask?: MyDayTask;
+  customOpen: boolean;
+  subjectOptions: string[];
+  onMove: (idx: number, dir: -1 | 1) => void;
   onRemove: (idx: number) => void;
-  onAssign: (phaseIndex: number, taskId: string) => void;
-  onClear: (phaseIndex: number) => void;
+  onDuration: (idx: number, dur: number) => void;
+  onToggleCustom: (idx: number) => void;
+  onClear: (idx: number) => void;
+  onCustomLabel: (idx: number, topic: string, name: string) => void;
+  onCloseCustom: () => void;
 }) {
   const isWork = phase.type === "work";
   const { setNodeRef, isOver } = useDroppable({
@@ -1292,96 +1324,122 @@ function FuturePhaseCard({
     disabled: !isWork,
   });
 
-  const bg = isWork ? "bg-rose-50 border-rose-200" : "bg-mint-50 border-mint-200";
-  const textColor = isWork ? "text-rose-500" : "text-mint-500";
-
-  const handleClick = (e: React.MouseEvent) => {
-    if (!isWork || !armedTaskId) return;
-    if ((e.target as HTMLElement).closest("[data-no-assign]")) return;
-    onAssign(idx, armedTaskId);
-  };
+  const taskLabel = selectedTask
+    ? `${selectedTask.moduleName ? `${selectedTask.moduleName} — ` : ""}${selectedTask.title}`
+    : phase.taskName || phase.taskTopic || "";
+  const hasTask = !!phase.taskId || !!taskLabel;
+  const rowLabel = isWork
+    ? phase.label
+    : phase.label.includes("Long")
+      ? "Long Break"
+      : "Break";
 
   return (
-    <div
-      ref={setNodeRef}
-      className={`relative rounded-lg border px-3 py-2 flex flex-col items-center min-w-[80px] cursor-grab active:cursor-grabbing select-none touch-none transition-colors ${bg} ${
-        isReorderTarget ? "ring-2 ring-lavender-400 z-10" : ""
-      } ${isOver ? "ring-2 ring-amber-300 border-amber-300 bg-amber-50" : ""} ${
-        armedTaskId && isWork && !isOver ? "ring-1 ring-rose-200" : ""
-      }`}
-      onPointerDown={(e) => onPointerStart(e, "reorder", idx, relativeIdx)}
-      onPointerMove={onPointerMove}
-      onPointerUp={onPointerEnd}
-      onPointerCancel={onPointerEnd}
-      onClick={handleClick}
-    >
-      {/* Remove button */}
-      <button
-        type="button"
-        data-no-assign
-        onPointerDown={(e) => e.stopPropagation()}
-        onClick={(e) => { e.stopPropagation(); onRemove(idx); }}
-        aria-label={`Remove ${isWork ? workLabel : phase.label}`}
-        className="absolute -top-1.5 -right-1.5 w-4 h-4 bg-rose-400 hover:bg-rose-500 text-white rounded-full flex items-center justify-center text-[10px] leading-none shadow-sm"
+    <div>
+      <div
+        ref={setNodeRef}
+        className={`flex items-center gap-2 px-2.5 py-1.5 rounded-lg border transition-colors ${
+          isWork ? "border-rose-200 bg-rose-50/40" : "border-mint-200 bg-mint-50/40"
+        } ${isOver ? "ring-2 ring-amber-300 border-amber-300 bg-amber-50/60" : ""}`}
       >
-        ×
-      </button>
-
-      {/* Resize handles */}
-      <div
-        data-no-assign
-        className="absolute left-0 top-0 bottom-0 w-2 cursor-col-resize touch-none hover:bg-black/10 rounded-l-lg"
-        onPointerDown={(e) => onPointerStart(e, "resize-left", idx, relativeIdx)}
-        onPointerMove={onPointerMove}
-        onPointerUp={onPointerEnd}
-        onPointerCancel={onPointerEnd}
-      />
-      <div
-        data-no-assign
-        className="absolute right-0 top-0 bottom-0 w-2 cursor-col-resize touch-none hover:bg-black/10 rounded-r-lg"
-        onPointerDown={(e) => onPointerStart(e, "resize-right", idx, relativeIdx)}
-        onPointerMove={onPointerMove}
-        onPointerUp={onPointerEnd}
-        onPointerCancel={onPointerEnd}
-      />
-
-      <span className={`text-[10px] font-bold uppercase tracking-wider ${textColor}`}>
-        {isWork ? workLabel : phase.label}
-      </span>
-      <span className="text-[11px] font-bold text-stone-500">
-        {phase.duration}m
-      </span>
-      {isWork && (
-        <div className="flex items-center gap-0.5 max-w-[110px]">
-          {phase.taskName ? (
-            <>
-              <span
-                className="text-[9px] text-rose-400 truncate leading-tight"
-                title={phase.taskName}
-              >
-                {phase.taskName}
-              </span>
+        <button
+          type="button"
+          onClick={() => onMove(idx, -1)}
+          disabled={relativeIdx === 0}
+          aria-label={`Move ${rowLabel} up`}
+          className="text-stone-300 hover:text-stone-500 disabled:opacity-20 text-xs leading-none"
+        >
+          &#8593;
+        </button>
+        <button
+          type="button"
+          onClick={() => onMove(idx, 1)}
+          disabled={relativeIdx === totalFuture - 1}
+          aria-label={`Move ${rowLabel} down`}
+          className="text-stone-300 hover:text-stone-500 disabled:opacity-20 text-xs leading-none"
+        >
+          &#8595;
+        </button>
+        <span
+          className={`text-xs font-bold min-w-[60px] flex-shrink-0 ${
+            isWork ? "text-rose-500" : "text-mint-500"
+          }`}
+        >
+          {rowLabel}
+        </span>
+        <BlockDurationInput
+          duration={phase.duration}
+          onChange={(next) => onDuration(idx, next)}
+        />
+        <span className="text-[10px] text-stone-400 flex-shrink-0">m</span>
+        {isWork ? (
+          <>
+            <button
+              type="button"
+              onClick={() => onToggleCustom(idx)}
+              className={`flex-1 min-w-0 text-left px-2 py-1 rounded text-xs border truncate transition-colors ${
+                hasTask
+                  ? "border-rose-200 bg-rose-50/60 text-rose-600 font-medium"
+                  : "border-dashed border-cream-200 text-stone-300 italic hover:border-cream-300"
+              }`}
+            >
+              {taskLabel || (isOver ? "Drop to assign" : "No task — tap to customise")}
+            </button>
+            {hasTask && (
               <button
-                data-no-assign
-                onMouseDown={(e) => e.stopPropagation()}
-                onClick={(e) => { e.stopPropagation(); onClear(idx); }}
+                type="button"
+                onClick={() => onClear(idx)}
                 title="Clear task"
                 aria-label="Clear task"
-                className="flex-shrink-0 text-[10px] text-stone-300 hover:text-rose-500 leading-none"
+                className="text-stone-300 hover:text-rose-400 text-xs font-bold px-1 flex-shrink-0"
               >
                 ×
               </button>
-            </>
-          ) : (
-            <span className="text-[9px] text-stone-300 italic leading-tight">
-              {isOver ? "drop to assign" : armedTaskId ? "tap to assign" : "no task"}
-            </span>
-          )}
+            )}
+          </>
+        ) : (
+          <div className="flex-1" />
+        )}
+        <span className="text-[10px] text-stone-400 tabular-nums flex-shrink-0">
+          {formatTime(endTime)}
+        </span>
+        <button
+          type="button"
+          onClick={() => onRemove(idx)}
+          aria-label={`Remove ${rowLabel}`}
+          className="text-stone-300 hover:text-rose-400 text-xs font-bold px-1 flex-shrink-0"
+        >
+          ×
+        </button>
+      </div>
+      {customOpen && isWork && (
+        <div className="ml-12 mr-4 mt-1 mb-1 p-2 bg-cream-50 rounded-lg border border-cream-100 flex flex-wrap gap-1.5">
+          <select
+            value={phase.taskTopic || ""}
+            onChange={(e) => onCustomLabel(idx, e.target.value, phase.taskName || "")}
+            className="flex-1 min-w-[120px] px-2 py-1 text-[10px] border border-cream-200 rounded bg-white focus:outline-none focus:ring-1 focus:ring-rose-300"
+          >
+            <option value="">Custom subject...</option>
+            {subjectOptions.map((s) => (
+              <option key={s} value={s}>{s}</option>
+            ))}
+          </select>
+          <input
+            type="text"
+            value={phase.taskName || ""}
+            onChange={(e) => onCustomLabel(idx, phase.taskTopic || "", e.target.value)}
+            placeholder="Custom name"
+            className="flex-1 min-w-[120px] px-2 py-1 text-[10px] border border-cream-200 rounded bg-white focus:outline-none focus:ring-1 focus:ring-rose-300"
+          />
+          <button
+            type="button"
+            onClick={onCloseCustom}
+            className="text-[10px] font-bold text-rose-400 hover:text-rose-500"
+          >
+            Done
+          </button>
         </div>
       )}
-      <span className="text-[9px] text-stone-400 mt-0.5">
-        {formatTime(endTime)}
-      </span>
     </div>
   );
 }

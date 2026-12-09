@@ -126,6 +126,16 @@ export function GripIcon({ className = "w-3.5 h-3.5" }: IconProps) {
   );
 }
 
+export function MoreVerticalIcon({ className = "w-4 h-4" }: IconProps) {
+  return (
+    <svg className={className} fill="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+      <circle cx="12" cy="5" r="1.75" />
+      <circle cx="12" cy="12" r="1.75" />
+      <circle cx="12" cy="19" r="1.75" />
+    </svg>
+  );
+}
+
 export function CaretIcon({
   open,
   className = "w-3 h-3",

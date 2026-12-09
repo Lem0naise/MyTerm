@@ -308,6 +308,18 @@ export class PomoTimer {
     return true;
   }
 
+  private renumberFutureWorkPhases() {
+    let workCount = 0;
+    for (let i = 0; i < this.cyclePhases.length; i++) {
+      if (this.cyclePhases[i].type === "work") {
+        workCount++;
+        if (i > this.currentPhaseIndex) {
+          this.cyclePhases[i].label = `Work ${workCount}`;
+        }
+      }
+    }
+  }
+
   /** Swap two future phases by index */
   swapFuturePhases(a: number, b: number): boolean {
     const min = this.currentPhaseIndex + 1;
@@ -315,6 +327,7 @@ export class PomoTimer {
     const temp = this.cyclePhases[a];
     this.cyclePhases[a] = this.cyclePhases[b];
     this.cyclePhases[b] = temp;
+    this.renumberFutureWorkPhases();
     return true;
   }
 
@@ -348,7 +361,7 @@ export class PomoTimer {
     }
     const phase: TimerPhase = {
       type: type === "work" ? "work" : "break",
-      duration,
+      duration: Math.max(1, Math.round(duration)),
       label: type === "work" ? `Work ${workCount + 1}` : type === "long-break" ? "Long Break" : "Short Break",
       taskId: type === "work" ? taskId : undefined,
       taskTopic: type === "work" ? taskTopic : undefined,
@@ -357,10 +370,37 @@ export class PomoTimer {
     this.cyclePhases.push(phase);
   }
 
+  /**
+   * Fill the last blank upcoming work phase with a task, or append a new work
+   * phase. Mirrors `addTaskToCycle` from the setup builder.
+   */
+  addFutureTaskPhase(
+    task: { _id: string; title: string; moduleName?: string },
+    workMinutes: number,
+  ) {
+    const topic = task.moduleName || task.title;
+    for (let i = this.cyclePhases.length - 1; i > this.currentPhaseIndex; i--) {
+      const phase = this.cyclePhases[i];
+      if (
+        phase.type === "work" &&
+        !phase.taskId &&
+        !phase.taskName &&
+        !phase.taskTopic
+      ) {
+        phase.taskId = task._id;
+        phase.taskTopic = topic;
+        phase.taskName = task.title;
+        return;
+      }
+    }
+    this.appendPhase("work", workMinutes, topic, task.title, task._id);
+  }
+
   /** Remove a future phase by index */
   removeFuturePhase(idx: number): boolean {
     if (idx <= this.currentPhaseIndex || idx >= this.cyclePhases.length) return false;
     this.cyclePhases.splice(idx, 1);
+    this.renumberFutureWorkPhases();
     return true;
   }
 

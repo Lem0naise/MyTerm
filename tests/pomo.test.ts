@@ -228,4 +228,56 @@ describe("formatClock and PomoTimer", () => {
     timer.startTime = new Date(Date.now() + 60_000);
     expect(timer.getElapsedSeconds()).toBe(0);
   });
+
+  it("fills the last blank upcoming work phase or appends a new one", () => {
+    const timer = new PomoTimer();
+    timer.initCycleWithBlocks([
+      { id: 1, type: "work", duration: 25 },
+      { id: 2, type: "short-break", duration: 5 },
+      { id: 3, type: "work", duration: 25 },
+    ]);
+
+    // Fills the blank upcoming Work 2 without touching active Work 1
+    timer.addFutureTaskPhase({ _id: "t1", title: "Essay", moduleName: "History" }, 30);
+    expect(timer.cyclePhases[0].taskId).toBeUndefined();
+    expect(timer.cyclePhases[2]).toMatchObject({
+      taskId: "t1",
+      taskTopic: "History",
+      taskName: "Essay",
+    });
+
+    // Appends a new Work 3 when no blank upcoming work phase remains
+    timer.addFutureTaskPhase({ _id: "t2", title: "Slides" }, 30);
+    expect(timer.cyclePhases).toHaveLength(4);
+    expect(timer.cyclePhases[3]).toMatchObject({
+      type: "work",
+      duration: 30,
+      label: "Work 3",
+      taskId: "t2",
+      taskTopic: "Slides",
+      taskName: "Slides",
+    });
+  });
+
+  it("renumbers future work phases after reorder or removal", () => {
+    const timer = new PomoTimer();
+    timer.initCycleWithBlocks([
+      { id: 1, type: "work", duration: 25, taskName: "A" },
+      { id: 2, type: "work", duration: 25, taskName: "B" },
+      { id: 3, type: "work", duration: 25, taskName: "C" },
+    ]);
+
+    expect(timer.swapFuturePhases(1, 2)).toBe(true);
+    expect(timer.cyclePhases.map((p) => `${p.label}:${p.taskName}`)).toEqual([
+      "Work 1:A",
+      "Work 2:C",
+      "Work 3:B",
+    ]);
+
+    expect(timer.removeFuturePhase(1)).toBe(true);
+    expect(timer.cyclePhases.map((p) => `${p.label}:${p.taskName}`)).toEqual([
+      "Work 1:A",
+      "Work 2:B",
+    ]);
+  });
 });
