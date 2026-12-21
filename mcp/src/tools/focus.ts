@@ -10,6 +10,7 @@ import {
   STATS_RANGE,
   TIME_HHMM,
   WRITE_CREATE,
+  WRITE_IDEMPOTENT,
   YMD,
 } from "../toolHelper";
 
@@ -37,7 +38,7 @@ export function registerFocusTools(server: McpServer, bridge: ConvexBridge) {
     "log_focus_session",
     {
       description:
-        "Log a completed Pomodoro/focus session with date (YYYY-MM-DD), start/end wall-clock time (HH:MM), duration in minutes (1–1440), topic, and optional linked taskId/taskName.",
+        "Log a completed Pomodoro/focus session with date (YYYY-MM-DD), start/end wall-clock time (HH:MM), duration in minutes (1–1440), topic, optional linked taskId/taskName, optional subTaskId/subTaskName, and optional session notes.",
       inputSchema: z.object({
         date: YMD,
         time: TIME_HHMM,
@@ -45,10 +46,33 @@ export function registerFocusTools(server: McpServer, bridge: ConvexBridge) {
         topic: z.string().min(1),
         taskId: z.string().optional(),
         taskName: z.string().optional(),
+        subTaskId: z.string().optional(),
+        subTaskName: z.string().optional(),
+        notes: z.string().optional(),
       }),
       annotations: WRITE_CREATE,
     },
     (args) => bridge.call("logFocusSession", compact(args)),
+  );
+
+  registerJsonTool(
+    server,
+    "update_focus_session",
+    {
+      description:
+        "Update a logged focus session's notes, topic, or task/sub-task link. Pass null to clear optional fields.",
+      inputSchema: z.object({
+        id: z.string().min(1),
+        notes: z.string().nullable().optional(),
+        topic: z.string().min(1).optional(),
+        taskId: z.string().nullable().optional(),
+        taskName: z.string().nullable().optional(),
+        subTaskId: z.string().nullable().optional(),
+        subTaskName: z.string().nullable().optional(),
+      }),
+      annotations: WRITE_IDEMPOTENT,
+    },
+    (args) => bridge.call("updateFocusSession", compact(args)),
   );
 
   registerJsonTool(
@@ -100,7 +124,7 @@ export function registerFocusTools(server: McpServer, bridge: ConvexBridge) {
     "get_task_focus_summary",
     {
       description:
-        "Get per-task focus time totals (spentMinutes, sessionCount) alongside effort estimates (estimateMinutes, remainingMinutes) and progressPercent.",
+        "Get per-task and per-sub-task focus time totals (spentMinutes, sessionCount) alongside effort estimates (estimateMinutes, remainingMinutes) and effort-weighted progressPercent.",
       inputSchema: z.object({
         includeCompleted: z.boolean().optional(),
         category: CATEGORY.optional(),

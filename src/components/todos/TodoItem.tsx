@@ -2,13 +2,15 @@ import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useTodayLocal } from "../../hooks/useTodayLocal";
 import {
+  computeProjectProgress,
+  effectiveCategory,
+  effectiveTodoEstimate,
+  estimateTier,
   formatDue,
   formatShortDate,
-  computeProgress,
-  effectiveCategory,
-  estimateTier,
   isSnoozed,
   SNOOZE_PRESETS,
+  type AggregatedSpent,
 } from "../../lib/tasks";
 import type { Todo } from "../../lib/types";
 import { addDaysLocal } from "../../lib/date";
@@ -26,6 +28,7 @@ import {
 
 export function TodoItem({
   todo,
+  spent,
   onOpen,
   onToggleDone,
   onEdit,
@@ -41,6 +44,7 @@ export function TodoItem({
   onSelect,
 }: {
   todo: Todo;
+  spent?: AggregatedSpent;
   onOpen: () => void;
   onToggleDone: () => void;
   onEdit?: () => void;
@@ -74,13 +78,14 @@ export function TodoItem({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [showMenu]);
   const due = todo.dueDate ? formatDue(todo.dueDate) : null;
-  const progress = computeProgress(todo);
+  const progress = computeProjectProgress(todo, spent);
+  const effectiveEst = effectiveTodoEstimate(todo);
   const cat = effectiveCategory(todo);
   const isProject = cat === "project";
   const snoozed = !todo.completed && isSnoozed(todo, today);
 
   // Bigger estimates get more visual weight so effort is scannable at a glance.
-  const tier = todo.completed ? "none" : estimateTier(todo.estimateMinutes);
+  const tier = todo.completed ? "none" : estimateTier(effectiveEst ?? undefined);
   const rowSize =
     tier === "small"
       ? "px-3 py-1.5"
@@ -274,12 +279,21 @@ export function TodoItem({
                 {todo.linkedEventTitle}
               </span>
             )}
-            {todo.estimateMinutes ? (
+            {effectiveEst ? (
               <span
                 className={`text-[10px] px-1.5 py-0.5 rounded font-bold ${estimateChip}`}
                 title="Estimated effort"
               >
-                {formatDuration(todo.estimateMinutes)}
+                {progress.spentMinutes > 0
+                  ? `${formatDuration(progress.spentMinutes)} / ${formatDuration(effectiveEst)}`
+                  : formatDuration(effectiveEst)}
+              </span>
+            ) : progress.spentMinutes > 0 ? (
+              <span
+                className="text-[10px] px-1.5 py-0.5 rounded font-bold bg-mint-50 text-mint-600"
+                title="Time spent"
+              >
+                {formatDuration(progress.spentMinutes)}
               </span>
             ) : null}
             {snoozed && todo.snoozedUntil && (
@@ -315,19 +329,42 @@ export function TodoItem({
             )}
           </div>
 
-          {isProject && !todo.completed && progress !== null && (
-            <div className="mt-2 flex items-center gap-2">
-              <div className="flex-1 h-1.5 bg-rose-100 rounded-full overflow-hidden">
-                <div
-                  className="h-full bg-rose-400 rounded-full transition-all duration-300"
-                  style={{ width: `${progress}%` }}
-                />
+          {(isProject || progress.totalSteps > 0) &&
+            !todo.completed &&
+            progress.progressPercent !== null && (
+              <div className="mt-2 space-y-1.5">
+                <div className="flex items-center gap-2">
+                  <div className="flex-1 h-1.5 bg-rose-100 rounded-full overflow-hidden">
+                    <div
+                      className={`h-full rounded-full transition-all duration-300 ${
+                        progress.allStepsDone ? "bg-mint-500" : "bg-rose-400"
+                      }`}
+                      style={{ width: `${progress.progressPercent}%` }}
+                    />
+                  </div>
+                  <span
+                    className={`text-[10px] font-bold flex-shrink-0 ${
+                      progress.allStepsDone ? "text-mint-600" : "text-rose-500"
+                    }`}
+                  >
+                    {progress.totalSteps > 0
+                      ? `${progress.completedSteps}/${progress.totalSteps} · `
+                      : ""}
+                    {progress.progressPercent}%
+                  </span>
+                </div>
+                {progress.allStepsDone && (
+                  <button
+                    type="button"
+                    onClick={handleDoneClick}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-mint-500 px-2.5 py-1 text-[10px] font-bold text-white shadow-sm transition-colors hover:bg-mint-600"
+                  >
+                    <CheckIcon className="h-3 w-3" />
+                    <span>All steps done · Complete project</span>
+                  </button>
+                )}
               </div>
-              <span className="text-[10px] text-rose-500 font-bold w-7 text-right">
-                {progress}%
-              </span>
-            </div>
-          )}
+            )}
         </div>
 
         {!todo.completed && !selectable && (

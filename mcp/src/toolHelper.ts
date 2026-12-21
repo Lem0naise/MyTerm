@@ -13,10 +13,23 @@ export const CATEGORY = z.enum(["project", "other", "lecture_catchup"]);
 
 export const STATS_RANGE = z.enum(["today", "7d", "30d", "6m", "all"]);
 
+export const SUBTASK_LINK = z.object({
+  label: z.string().optional(),
+  url: z.string().min(1),
+});
+
 export const SUBTASK = z.object({
   id: z.string().min(1),
   title: z.string().min(1),
   done: z.boolean(),
+  completedAt: z.number().optional(),
+  estimateMinutes: z.number().int().positive().optional(),
+  plannedDate: YMD.optional(),
+  focusDate: YMD.optional(),
+  focusOrder: z.number().optional(),
+  dismissedDate: YMD.optional(),
+  notes: z.string().optional(),
+  links: z.array(SUBTASK_LINK).optional(),
 });
 
 export type ToolAnnotations = {

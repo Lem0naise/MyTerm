@@ -6,6 +6,8 @@ export interface StartableTask {
   _id: string;
   title: string;
   moduleName?: string;
+  subTaskId?: string;
+  subTaskName?: string;
 }
 
 /**
@@ -21,6 +23,8 @@ export function startPomoForTask(task: StartableTask): void {
     taskId: task._id,
     taskTopic: task.moduleName || task.title,
     taskName: task.title,
+    subTaskId: task.subTaskId,
+    subTaskName: task.subTaskName,
   };
   startTimer([block]);
 }

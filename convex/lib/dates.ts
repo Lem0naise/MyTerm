@@ -53,6 +53,11 @@ export function addDaysYmd(dateStr: string, days: number): string {
   return formatUtcYmd(ymdMs(dateStr) + Math.round(days) * 86_400_000);
 }
 
+/** Whole calendar days from `fromYmd` to `toYmd` (`toYmd - fromYmd`). */
+export function diffDaysYmd(fromYmd: string, toYmd: string): number {
+  return Math.round((ymdMs(toYmd) - ymdMs(fromYmd)) / 86_400_000);
+}
+
 /** Pure calendar month arithmetic; the day clamps to the target month's end. */
 export function addMonthsYmd(dateStr: string, months: number): string {
   const parts = parseYmd(dateStr);

@@ -61,5 +61,25 @@ describe("per-day focus goals", () => {
     );
     expect(normalized.pomo).toEqual({ work: 30, shortBreak: 5, longBreak: 20 });
     expect(normalized.dailyGoals).toEqual({});
+    expect(normalized.autoFillPlannedToMyDay).toBe(true);
+    expect(normalized.blockedRanges).toEqual([]);
+  });
+
+  it("normalizes planning fields inside preferences", () => {
+    const normalized = normalizePreferences({
+      defaultDailyBudgetMinutes: 120.4,
+      autoFillPlannedToMyDay: false,
+      blockedRanges: [
+        { id: "r2", startDate: "2026-04-10", endDate: "2026-04-12", label: "Break" },
+        { id: "bad", startDate: "2026-04-12", endDate: "2026-04-10", label: "Inverted" },
+        { id: "r1", startDate: "2026-04-01", endDate: "2026-04-03", label: "  Holiday  " },
+      ],
+    });
+    expect(normalized.defaultDailyBudgetMinutes).toBe(120);
+    expect(normalized.autoFillPlannedToMyDay).toBe(false);
+    expect(normalized.blockedRanges).toEqual([
+      { id: "r1", startDate: "2026-04-01", endDate: "2026-04-03", label: "Holiday" },
+      { id: "r2", startDate: "2026-04-10", endDate: "2026-04-12", label: "Break" },
+    ]);
   });
 });

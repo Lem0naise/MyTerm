@@ -28,7 +28,11 @@ export function FloatingPomo({
         {timer.isPaused ? "paused" : formatClock(seconds)}
       </span>
       <span className="text-xs opacity-80">
-        {isStopwatch ? (timer.topic || "work").slice(0, 12) : timer.phase?.type === "break" ? "break" : timer.topic.slice(0, 12)}
+        {isStopwatch
+          ? (timer.subTaskName || timer.taskName || timer.topic || "work").slice(0, 14)
+          : timer.phase?.type === "break"
+            ? "break"
+            : (timer.subTaskName || timer.taskName || timer.topic || "work").slice(0, 14)}
       </span>
     </button>
   );

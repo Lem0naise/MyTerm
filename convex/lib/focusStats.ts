@@ -1,4 +1,13 @@
 import { addDaysYmd, addMonthsYmd, dayOfWeekYmd } from "./dates";
+import {
+  aggregateSpent,
+  computeProjectProgress,
+  type AggregatedSpent,
+  type SubTaskLike,
+} from "./planning";
+
+export { aggregateSpent };
+export type { AggregatedSpent };
 
 export type FocusStatsRange = "today" | "7d" | "30d" | "6m" | "all";
 
@@ -10,6 +19,9 @@ export interface FocusSessionLike {
   topic: string;
   taskId?: string;
   taskName?: string;
+  subTaskId?: string;
+  subTaskName?: string;
+  notes?: string;
 }
 
 export interface TopicStat {
@@ -269,30 +281,45 @@ export function computeDailyTotals(inRange: FocusSessionLike[]): {
   return { days, maxDayMinutes };
 }
 
-export function computeTaskProgress(todo: {
-  category?: string;
-  subTasks?: { done: boolean }[];
-  manualProgress?: number;
-}): number | null {
-  if (todo.category !== "project") return null;
-  if (todo.subTasks && todo.subTasks.length > 0) {
-    const done = todo.subTasks.filter((s) => s.done).length;
-    return Math.round((done / todo.subTasks.length) * 100);
-  }
-  if (typeof todo.manualProgress === "number") return todo.manualProgress;
-  return null;
+export function computeTaskProgress(
+  todo: {
+    _id?: string;
+    title?: string;
+    category?: string;
+    subTasks?: (Partial<SubTaskLike> & { done: boolean })[];
+    manualProgress?: number;
+    estimateMinutes?: number;
+  },
+  spent?: AggregatedSpent,
+): number | null {
+  const normalizedSubTasks: SubTaskLike[] | undefined = todo.subTasks?.map((s, i) => ({
+    id: s.id ?? `st_${i}`,
+    title: s.title ?? "",
+    done: s.done,
+    completedAt: s.completedAt,
+    estimateMinutes: s.estimateMinutes,
+    plannedDate: s.plannedDate,
+    focusDate: s.focusDate,
+    focusOrder: s.focusOrder,
+    dismissedDate: s.dismissedDate,
+    notes: s.notes,
+    links: s.links,
+  }));
+  return computeProjectProgress(
+    {
+      _id: todo._id ?? "",
+      title: todo.title ?? "",
+      category: todo.category,
+      subTasks: normalizedSubTasks,
+      manualProgress: todo.manualProgress,
+      estimateMinutes: todo.estimateMinutes,
+    },
+    spent,
+  ).progressPercent;
 }
 
 export function aggregateSpentByTask(
   sessions: FocusSessionLike[],
 ): Map<string, { minutes: number; sessionCount: number }> {
-  const map = new Map<string, { minutes: number; sessionCount: number }>();
-  for (const s of sessions) {
-    if (!s.taskId || isBreakSession(s)) continue;
-    const entry = map.get(s.taskId) ?? { minutes: 0, sessionCount: 0 };
-    entry.minutes += Math.round(Math.max(0, s.minutes));
-    entry.sessionCount += 1;
-    map.set(s.taskId, entry);
-  }
-  return map;
+  return aggregateSpent(sessions).byTask;
 }

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { SchedulePanel } from "./SchedulePanel";
 import { TasksPanel } from "./TasksPanel";
 import { useGuest } from "../../hooks/useGuestMode";
@@ -7,8 +7,14 @@ import { usePomoSessions } from "../../data/usePomoSessions";
 import { useDailyGoal } from "../../data/useDailyGoal";
 import { formatLocalYmd } from "../../lib/date";
 import { getTodayTotal } from "../../lib/pomo";
-import { todoCounts } from "../../lib/tasks";
+import {
+  computeBehindSchedule,
+  todoCounts,
+  type ExamCountdown,
+} from "../../lib/tasks";
 import type { StartableTask } from "../pomo/startForTask";
+import { useTaskEditor } from "../tasks/taskModalsContext";
+import { ExamCountdownBanner } from "../todos/ExamCountdownBanner";
 import { EmptyState } from "../ui/Feedback";
 
 export function CombinedView({
@@ -23,6 +29,7 @@ export function CombinedView({
   onStartPomo: (task: StartableTask) => void;
 }) {
   const { isGuest } = useGuest();
+  const { openTaskFocus } = useTaskEditor();
   const [now, setNow] = useState(() => new Date());
   const todayStr = formatLocalYmd(now);
 
@@ -35,7 +42,26 @@ export function CombinedView({
   const { sessions } = usePomoSessions();
   const { goal } = useDailyGoal(todayStr);
   const counts = todoCounts(todos, todayStr);
+  const behindSchedule = useMemo(
+    () => computeBehindSchedule(todos ?? [], todayStr),
+    [todos, todayStr],
+  );
   const focusedMinutes = getTodayTotal(sessions, todayStr);
+
+  const handleSelectExam = (exam: ExamCountdown) => {
+    const linkedProjects = (todos ?? []).filter(
+      (todo) =>
+        !todo.completed &&
+        todo.category === "project" &&
+        (todo.examId === exam.examId ||
+          (!todo.examId && Boolean(exam.moduleId) && todo.moduleId === exam.moduleId)),
+    );
+    if (linkedProjects.length === 1) {
+      openTaskFocus(linkedProjects[0]);
+    } else {
+      onGoToTodos();
+    }
+  };
 
   const hour = now.getHours();
   const greeting =
@@ -81,8 +107,23 @@ export function CombinedView({
             {focusedMinutes}m focused
             {goal > 0 ? ` / ${goal}m` : ""}
           </button>
+          {behindSchedule.totalCount > 0 && (
+            <button
+              type="button"
+              onClick={onGoToTodos}
+              className="rounded-lg bg-rose-50 px-2 py-1 text-rose-600 shadow-sm ring-1 ring-rose-200 transition-colors hover:bg-rose-100"
+            >
+              {behindSchedule.totalCount} behind schedule
+            </button>
+          )}
         </div>
       </div>
+
+      <ExamCountdownBanner
+        today={todayStr}
+        onSelectExam={handleSelectExam}
+        className="mx-auto max-w-5xl px-4 pb-4 xl:max-w-7xl"
+      />
 
       <div className="mx-auto max-w-5xl px-4 pb-6 xl:max-w-7xl">
         <div className="flex flex-col gap-4 lg:flex-row">

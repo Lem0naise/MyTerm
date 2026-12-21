@@ -70,6 +70,13 @@ export function SummaryView({
   );
   const stats = useMemo(() => getRangeStats(inRange), [inRange]);
   const daily = useMemo(() => getDailyTotals(inRange), [inRange]);
+  const recentSessions = useMemo(
+    () =>
+      [...inRange]
+        .sort((a, b) => `${b.date} ${b.time}`.localeCompare(`${a.date} ${a.time}`))
+        .slice(0, 8),
+    [inRange],
+  );
   const currentStreak = useMemo(
     () => getCurrentStreak(sessions, today),
     [sessions, today],
@@ -388,6 +395,57 @@ export function SummaryView({
         )}
       </Card>
 
+      {recentSessions.length > 0 && (
+        <Card>
+          <SectionTitle
+            right={
+              <span className="text-[10px] font-bold text-stone-400">
+                last {recentSessions.length}
+              </span>
+            }
+          >
+            Recent sessions
+          </SectionTitle>
+          <div className="divide-y divide-cream-100">
+            {recentSessions.map((session) => {
+              const title = session.subTaskName
+                ? session.taskName
+                  ? `${session.taskName} → ${session.subTaskName}`
+                  : session.subTaskName
+                : session.taskName || session.topic || "Work";
+              return (
+                <div key={session._id} className="py-2 first:pt-0 last:pb-0">
+                  <div className="flex items-center gap-2 text-xs">
+                    <span className="w-16 flex-shrink-0 font-bold text-stone-400">
+                      {formatDayShort(session.date, today)}
+                    </span>
+                    <span
+                      className="min-w-0 flex-1 truncate font-semibold text-stone-700"
+                      title={title}
+                    >
+                      {title}
+                    </span>
+                    {session.topic && session.taskName && (
+                      <span className="hidden max-w-[90px] truncate rounded bg-lavender-50 px-1.5 py-0.5 text-[9px] font-bold text-lavender-600 sm:inline">
+                        {session.topic}
+                      </span>
+                    )}
+                    <span className="flex-shrink-0 font-bold text-stone-500">
+                      {formatDuration(session.minutes)}
+                    </span>
+                  </div>
+                  {session.notes && (
+                    <p className="mt-0.5 pl-[4.5rem] text-[11px] font-medium text-stone-400">
+                      {session.notes}
+                    </p>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </Card>
+      )}
+
       <Button variant="secondary" className="w-full" onClick={onBack}>
         Back
       </Button>
@@ -448,9 +506,17 @@ export function SummaryView({
                       <span className="w-12 flex-shrink-0 text-stone-400">
                         {session.time?.slice(0, 5)}
                       </span>
-                      <span className="min-w-0 flex-1 truncate font-medium text-stone-600">
-                        {session.topic || "Work"}
-                      </span>
+                      <div className="min-w-0 flex-1">
+                        <span className="block truncate font-medium text-stone-600">
+                          {session.topic || "Work"}
+                          {session.subTaskName ? ` · ${session.subTaskName}` : ""}
+                        </span>
+                        {session.notes && (
+                          <span className="block truncate text-[10px] text-stone-400">
+                            {session.notes}
+                          </span>
+                        )}
+                      </div>
                       <span
                         className={`w-14 flex-shrink-0 text-right font-bold ${
                           bad ? "text-rose-500" : "text-stone-500"

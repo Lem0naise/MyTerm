@@ -107,4 +107,26 @@ describe("focus cycle builder", () => {
     expect(labels(undoLastBlock(blocks, 25, 4))).toEqual(["work:HOC:25"]);
     expect(labels(undoLastBlock([], 25, 5))).toEqual(["work:blank:25"]);
   });
+
+  it("preserves subTaskId and subTaskName when adding a sub-task to the cycle", () => {
+    const blocks = addTaskToCycle(
+      createEmptyCycle(25, 1),
+      {
+        _id: "proj1",
+        title: "Essay",
+        moduleName: "History",
+        subTaskId: "st-1",
+        subTaskName: "Outline",
+      },
+      25,
+      2,
+    );
+    expect(blocks[0]).toMatchObject({
+      taskId: "proj1",
+      taskTopic: "History",
+      taskName: "Essay",
+      subTaskId: "st-1",
+      subTaskName: "Outline",
+    });
+  });
 });

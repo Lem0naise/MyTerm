@@ -17,6 +17,7 @@ import {
   clearTimer,
   persist,
   consumeCycleCompleted,
+  useLastSavedSession,
   useTimerTick,
 } from "./timerState";
 import { unlockAudio } from "./sound";
@@ -27,7 +28,8 @@ import type {
   CycleBlock,
   AddSessionFn,
 } from "../../lib/pomo";
-import { usePomoSessions } from "../../data/usePomoSessions";
+import { usePlanning } from "../../data/usePlanning";
+import { useAggregatedSpent, usePomoSessions } from "../../data/usePomoSessions";
 import { useTodos } from "../../data/useTodos";
 import { useModules } from "../../data/useModules";
 import { usePreferences } from "../../data/preferencesStore";
@@ -35,10 +37,11 @@ import { useDailyGoal } from "../../data/useDailyGoal";
 import { useTodayLocal } from "../../hooks/useTodayLocal";
 import { useToast } from "../../data/toastContext";
 import { getTodayLocal } from "../../lib/date";
-import { selectMyDay } from "../../lib/tasks";
+import { selectMyDayEntries, subTaskSpentKey } from "../../lib/tasks";
 import type { Todo } from "../../lib/types";
 import { FloatingPomo } from "./FloatingPomo";
 import { MyDayTaskPicker } from "./MyDayPanel";
+import { SessionWrapUpCard } from "./SessionWrapUpCard";
 import { TaskDragChip } from "./TaskChip";
 import { CyclePalette } from "./CyclePalette";
 import {
@@ -50,6 +53,7 @@ import {
 } from "../../lib/cycle";
 import {
   assignedSlotLabels,
+  myDaySlotKey,
   taskDndCollision,
   type MyDayTask,
 } from "./myDay";
@@ -72,8 +76,15 @@ function formatTime(date: Date) {
   return `${dh}:${String(m).padStart(2, "0")} ${ampm}`;
 }
 
-/** "Module — Task", with a single fallback when the two are the same. */
-function formatTaskLabel(topic: string, taskName: string): string {
+/** "Module — Task", or "Parent → Subtask" when targeting a step. */
+function formatTaskLabel(
+  topic: string,
+  taskName: string,
+  subTaskName?: string,
+): string {
+  if (subTaskName) {
+    return taskName ? `${taskName} → ${subTaskName}` : subTaskName;
+  }
   if (taskName && topic && topic !== taskName) {
     return `${topic} — ${taskName}`;
   }
@@ -110,9 +121,42 @@ export function PomoView({
   const immersive = view === "timer" && density === "micro";
 
   const { sessions, addSession, removeSession, clearAll } = usePomoSessions();
+  const spent = useAggregatedSpent();
+  const { planning } = usePlanning();
   const { todos, loading: todosLoading } = useTodos({ includeCompleted: false });
   const modules = useModules();
-  const myDayTasks = selectMyDay(todos, today);
+  const myDayTasks = useMemo<MyDayTask[]>(() => {
+    const entries = selectMyDayEntries(
+      todos ?? [],
+      today,
+      planning.autoFillPlannedToMyDay,
+    );
+    return entries.map((entry) => {
+      if (entry.kind === "subtask") {
+        return {
+          _id: entry.taskId,
+          title: entry.todo.title,
+          moduleName: entry.todo.moduleName,
+          subTaskId: entry.subTaskId,
+          subTaskName: entry.subTask.title,
+          key: entry.key,
+          estimateMinutes: entry.subTask.estimateMinutes,
+          spentMinutes:
+            spent.bySubTask.get(subTaskSpentKey(entry.taskId, entry.subTaskId))
+              ?.minutes ?? 0,
+          autoFilled: entry.autoFilled,
+        };
+      }
+      return {
+        _id: entry.taskId,
+        title: entry.todo.title,
+        moduleName: entry.todo.moduleName,
+        key: entry.key,
+        estimateMinutes: entry.todo.estimateMinutes,
+        spentMinutes: spent.byTask.get(entry.taskId)?.minutes ?? 0,
+      };
+    });
+  }, [todos, today, planning.autoFillPlannedToMyDay, spent]);
   const { push } = useToast();
 
   const showToast = useCallback(
@@ -187,8 +231,8 @@ export function PomoView({
           myDayTasks={myDayTasks}
           myDayLoading={todosLoading}
           onGoToTodos={onGoToTodos}
-          onStart={(topic, taskName, taskId) => {
-            startStopwatch(topic, taskName, taskId);
+          onStart={(topic, taskName, taskId, subTaskId, subTaskName) => {
+            startStopwatch(topic, taskName, taskId, subTaskId, subTaskName);
             setView("timer");
           }}
           onCancel={() => setView("menu")}
@@ -297,10 +341,10 @@ function BeginView({
     useSensor(KeyboardSensor),
   );
 
-  const myDayById = new Map(myDayTasks.map((task) => [task._id, task]));
-  const assignedLabels = assignedSlotLabels(
-    cycleBlocks.map((b) => ({ type: b.type, taskId: b.taskId })),
+  const myDayByKey = new Map(
+    myDayTasks.map((task) => [task.key ?? task._id, task]),
   );
+  const assignedLabels = assignedSlotLabels(cycleBlocks);
 
   const addBlock = (type: CycleBlock["type"]) => {
     const dur = type === "work" ? settings.work : type === "short-break" ? settings.shortBreak : settings.longBreak;
@@ -337,6 +381,8 @@ function BeginView({
               taskId: task._id,
               taskTopic: task.moduleName || task.title,
               taskName: task.title,
+              subTaskId: task.subTaskId,
+              subTaskName: task.subTaskName,
             }
           : b,
       ),
@@ -349,7 +395,14 @@ function BeginView({
     setCycleBlocks((prev) =>
       prev.map((b) =>
         b.id === blockId
-          ? { ...b, taskId: undefined, taskTopic: undefined, taskName: undefined }
+          ? {
+              ...b,
+              taskId: undefined,
+              taskTopic: undefined,
+              taskName: undefined,
+              subTaskId: undefined,
+              subTaskName: undefined,
+            }
           : b,
       ),
     );
@@ -362,6 +415,8 @@ function BeginView({
           ? {
               ...b,
               taskId: undefined,
+              subTaskId: undefined,
+              subTaskName: undefined,
               taskTopic: topic || undefined,
               taskName: name || undefined,
             }
@@ -370,9 +425,9 @@ function BeginView({
     );
   };
 
-  const addTask = (taskId: string) => {
+  const addTask = (taskKey: string) => {
     if (Date.now() < suppressTapUntilRef.current) return;
-    const task = myDayById.get(taskId);
+    const task = myDayByKey.get(taskKey);
     if (!task) return;
     setCycleBlocks((prev) =>
       addTaskToCycle(prev, task, settings.work, genBlockId()),
@@ -395,26 +450,30 @@ function BeginView({
   };
 
   const handleDragStart = (event: DragStartEvent) => {
-    const taskId = event.active.data.current?.taskId;
-    if (typeof taskId === "string") setActiveTaskId(taskId);
+    const taskKey =
+      (event.active.data.current?.taskKey as string | undefined) ??
+      (event.active.data.current?.taskId as string | undefined);
+    if (typeof taskKey === "string") setActiveTaskId(taskKey);
     suppressTapUntilRef.current = Date.now() + 500;
   };
 
   const handleDragEnd = (event: DragEndEvent) => {
     suppressTapUntilRef.current = Date.now() + 500;
     setActiveTaskId(null);
-    const taskId = event.active.data.current?.taskId;
+    const taskKey =
+      (event.active.data.current?.taskKey as string | undefined) ??
+      (event.active.data.current?.taskId as string | undefined);
     const data = event.over?.data.current as
       | { type?: string; blockId?: number }
       | undefined;
     if (
-      typeof taskId !== "string" ||
+      typeof taskKey !== "string" ||
       data?.type !== "work-block" ||
       typeof data.blockId !== "number"
     ) {
       return;
     }
-    const task = myDayById.get(taskId);
+    const task = myDayByKey.get(taskKey);
     if (!task) return;
     assignTaskToBlock(data.blockId, task);
   };
@@ -448,7 +507,7 @@ function BeginView({
   const canUndo =
     cycleBlocks.length > 1 ||
     (cycleBlocks.length === 1 && !isBlankWorkBlock(cycleBlocks[0]));
-  const activeTask = activeTaskId ? myDayById.get(activeTaskId) : undefined;
+  const activeTask = activeTaskId ? myDayByKey.get(activeTaskId) : undefined;
 
   return (
     <DndContext
@@ -517,24 +576,27 @@ function BeginView({
               </p>
             ) : (
               <div className="space-y-1">
-                {cycleBlocks.map((b, i) => (
-                  <CycleBlockRow
-                    key={b.id}
-                    block={b}
-                    index={i}
-                    total={cycleBlocks.length}
-                    selectedTask={b.taskId ? myDayById.get(b.taskId) : undefined}
-                    customOpen={customBlockId === b.id}
-                    subjectOptions={subjectOptions}
-                    onMove={moveBlock}
-                    onRemove={removeBlock}
-                    onDuration={updateBlockDuration}
-                    onTaskClick={handleBlockClick}
-                    onClear={clearBlockTask}
-                    onCustomLabel={updateCustomLabel}
-                    onCloseCustom={() => setCustomBlockId(null)}
-                  />
-                ))}
+                {cycleBlocks.map((b, i) => {
+                  const slotKey = myDaySlotKey(b.taskId, b.subTaskId);
+                  return (
+                    <CycleBlockRow
+                      key={b.id}
+                      block={b}
+                      index={i}
+                      total={cycleBlocks.length}
+                      selectedTask={slotKey ? myDayByKey.get(slotKey) : undefined}
+                      customOpen={customBlockId === b.id}
+                      subjectOptions={subjectOptions}
+                      onMove={moveBlock}
+                      onRemove={removeBlock}
+                      onDuration={updateBlockDuration}
+                      onTaskClick={handleBlockClick}
+                      onClear={clearBlockTask}
+                      onCustomLabel={updateCustomLabel}
+                      onCloseCustom={() => setCustomBlockId(null)}
+                    />
+                  );
+                })}
               </div>
             )}
 
@@ -565,7 +627,9 @@ function BeginView({
                         </span>
                         <span className="text-stone-400">{block.duration}m</span>
                         <span className="flex-1 text-stone-500 truncate">
-                          {block.taskName || (isWork ? <span className="text-stone-300 italic">no task</span> : "")}
+                          {block.subTaskName
+                            ? `${block.taskName ? `${block.taskName} → ` : ""}${block.subTaskName}`
+                            : block.taskName || (isWork ? <span className="text-stone-300 italic">no task</span> : "")}
                         </span>
                         <span className="w-10 text-right text-stone-400 flex-shrink-0">{formatTime(end)}</span>
                       </div>
@@ -639,8 +703,12 @@ function CycleBlockRow({
   });
 
   const taskLabel = selectedTask
-    ? `${selectedTask.moduleName ? `${selectedTask.moduleName} — ` : ""}${selectedTask.title}`
-    : block.taskName || block.taskTopic || "";
+    ? selectedTask.subTaskName
+      ? `${selectedTask.title} → ${selectedTask.subTaskName}`
+      : `${selectedTask.moduleName ? `${selectedTask.moduleName} — ` : ""}${selectedTask.title}`
+    : block.subTaskName
+      ? `${block.taskName ? `${block.taskName} → ` : ""}${block.subTaskName}`
+      : block.taskName || block.taskTopic || "";
   const hasTask = !!block.taskId || !!taskLabel;
 
   return (
@@ -765,7 +833,10 @@ function TimerView({
     useSensor(KeyboardSensor),
   );
 
-  const myDayById = new Map(myDayTasks.map((task) => [task._id, task]));
+  const myDayByKey = new Map(
+    myDayTasks.map((task) => [task.key ?? task._id, task]),
+  );
+  const lastSavedSession = useLastSavedSession();
   const assignedLabels = timer ? assignedSlotLabels(timer.cyclePhases) : {};
 
   useEffect(() => {
@@ -804,10 +875,21 @@ function TimerView({
     ]),
   ].sort();
 
-  const assignPhaseTask = (phaseIndex: number, taskId: string) => {
-    const task = myDayById.get(taskId);
+  const assignPhaseTask = (phaseIndex: number, taskKey: string) => {
+    const task = myDayByKey.get(taskKey);
     if (!task) return;
-    if (!timer.updatePhaseTask(phaseIndex, task.moduleName || task.title, task.title, task._id)) return;
+    if (
+      !timer.updatePhaseTask(
+        phaseIndex,
+        task.moduleName || task.title,
+        task.title,
+        task._id,
+        task.subTaskId,
+        task.subTaskName,
+      )
+    ) {
+      return;
+    }
     persist();
     setCustomPhaseIdx(null);
     forceRender((n) => n + 1);
@@ -825,9 +907,9 @@ function TimerView({
     forceRender((n) => n + 1);
   };
 
-  const addTaskToQueue = (taskId: string) => {
+  const addTaskToQueue = (taskKey: string) => {
     if (Date.now() < suppressTapUntilRef.current) return;
-    const task = myDayById.get(taskId);
+    const task = myDayByKey.get(taskKey);
     if (!task) return;
     timer.addFutureTaskPhase(task, settings.work);
     persist();
@@ -844,29 +926,33 @@ function TimerView({
   };
 
   const handleDragStart = (event: DragStartEvent) => {
-    const taskId = event.active.data.current?.taskId;
-    if (typeof taskId === "string") setActiveTaskId(taskId);
+    const taskKey =
+      (event.active.data.current?.taskKey as string | undefined) ??
+      (event.active.data.current?.taskId as string | undefined);
+    if (typeof taskKey === "string") setActiveTaskId(taskKey);
     suppressTapUntilRef.current = Date.now() + 500;
   };
 
   const handleDragEnd = (event: DragEndEvent) => {
     suppressTapUntilRef.current = Date.now() + 500;
     setActiveTaskId(null);
-    const taskId = event.active.data.current?.taskId;
+    const taskKey =
+      (event.active.data.current?.taskKey as string | undefined) ??
+      (event.active.data.current?.taskId as string | undefined);
     const data = event.over?.data.current as
       | { type?: string; phaseIndex?: number }
       | undefined;
     if (
-      typeof taskId !== "string" ||
+      typeof taskKey !== "string" ||
       data?.type !== "phase" ||
       typeof data.phaseIndex !== "number"
     ) {
       return;
     }
-    assignPhaseTask(data.phaseIndex, taskId);
+    assignPhaseTask(data.phaseIndex, taskKey);
   };
 
-  const activeTask = activeTaskId ? myDayById.get(activeTaskId) : undefined;
+  const activeTask = activeTaskId ? myDayByKey.get(activeTaskId) : undefined;
 
   const handleEndCycle = () => {
     if (!timer.isRunning) { stopTimer(); onEnd(); return; }
@@ -971,7 +1057,7 @@ function TimerView({
   const finishLabel = finishEnd ? formatTime(finishEnd) : null;
   const taskLabel = isBreak
     ? timer.phase.label
-    : formatTaskLabel(timer.topic, timer.taskName) || "Work";
+    : formatTaskLabel(timer.topic, timer.taskName, timer.subTaskName) || "Work";
 
   const displayText = timer.isPaused
     ? "Paused"
@@ -1020,6 +1106,12 @@ function TimerView({
             )}
           </div>
 
+          {lastSavedSession && isBreak && (
+            <div className="mx-auto max-w-md">
+              <SessionWrapUpCard />
+            </div>
+          )}
+
           {/* Timer ring */}
           <TimerDial
             progress={progress}
@@ -1058,10 +1150,16 @@ function TimerView({
             </button>
           </div>
 
+          {lastSavedSession && !isBreak && (
+            <div className="mx-auto max-w-md">
+              <SessionWrapUpCard />
+            </div>
+          )}
+
           {/* Upcoming phases vertical scrollable list */}
           <UpcomingQueue
             timer={timer}
-            myDayById={myDayById}
+            myDayByKey={myDayByKey}
             customPhaseIdx={customPhaseIdx}
             subjectOptions={subjectOptions}
             onMove={handleMoveFuture}
@@ -1168,7 +1266,7 @@ function SessionLog({ sessions }: { sessions: PomoSession[] }) {
 
 function UpcomingQueue({
   timer,
-  myDayById,
+  myDayByKey,
   customPhaseIdx,
   subjectOptions,
   onMove,
@@ -1181,7 +1279,7 @@ function UpcomingQueue({
   onAddEmptyWork,
 }: {
   timer: NonNullable<ReturnType<typeof getTimerInstance>>;
-  myDayById: Map<string, MyDayTask>;
+  myDayByKey: Map<string, MyDayTask>;
   customPhaseIdx: number | null;
   subjectOptions: string[];
   onMove: (idx: number, dir: -1 | 1) => void;
@@ -1245,26 +1343,29 @@ function UpcomingQueue({
         </p>
       ) : (
         <div className="max-h-72 overflow-y-auto space-y-1 pr-0.5">
-          {rows.map(({ phase, idx, relativeIdx, endTime }) => (
-            <UpcomingPhaseRow
-              key={idx}
-              phase={phase}
-              idx={idx}
-              relativeIdx={relativeIdx}
-              totalFuture={rows.length}
-              endTime={endTime}
-              selectedTask={phase.taskId ? myDayById.get(phase.taskId) : undefined}
-              customOpen={customPhaseIdx === idx}
-              subjectOptions={subjectOptions}
-              onMove={onMove}
-              onRemove={onRemove}
-              onDuration={onDuration}
-              onToggleCustom={onToggleCustom}
-              onClear={onClearTask}
-              onCustomLabel={onCustomLabel}
-              onCloseCustom={onCloseCustom}
-            />
-          ))}
+          {rows.map(({ phase, idx, relativeIdx, endTime }) => {
+            const slotKey = myDaySlotKey(phase.taskId, phase.subTaskId);
+            return (
+              <UpcomingPhaseRow
+                key={idx}
+                phase={phase}
+                idx={idx}
+                relativeIdx={relativeIdx}
+                totalFuture={rows.length}
+                endTime={endTime}
+                selectedTask={slotKey ? myDayByKey.get(slotKey) : undefined}
+                customOpen={customPhaseIdx === idx}
+                subjectOptions={subjectOptions}
+                onMove={onMove}
+                onRemove={onRemove}
+                onDuration={onDuration}
+                onToggleCustom={onToggleCustom}
+                onClear={onClearTask}
+                onCustomLabel={onCustomLabel}
+                onCloseCustom={onCloseCustom}
+              />
+            );
+          })}
         </div>
       )}
 
@@ -1325,8 +1426,12 @@ function UpcomingPhaseRow({
   });
 
   const taskLabel = selectedTask
-    ? `${selectedTask.moduleName ? `${selectedTask.moduleName} — ` : ""}${selectedTask.title}`
-    : phase.taskName || phase.taskTopic || "";
+    ? selectedTask.subTaskName
+      ? `${selectedTask.title} → ${selectedTask.subTaskName}`
+      : `${selectedTask.moduleName ? `${selectedTask.moduleName} — ` : ""}${selectedTask.title}`
+    : phase.subTaskName
+      ? `${phase.taskName ? `${phase.taskName} → ` : ""}${phase.subTaskName}`
+      : phase.taskName || phase.taskTopic || "";
   const hasTask = !!phase.taskId || !!taskLabel;
   const rowLabel = isWork
     ? phase.label
@@ -1467,6 +1572,7 @@ function StopwatchView({
   density: PomoDensity;
 }) {
   const timer = getTimerInstance();
+  const lastSavedSession = useLastSavedSession();
   const [, forceRender] = useState(0);
   const [selectingTask, setSelectingTask] = useState(false);
   const [nextTaskId, setNextTaskId] = useState("");
@@ -1486,7 +1592,7 @@ function StopwatchView({
   const rings = timer.getRingProgresses();
   const maxRings = 4;
   const isWork = timer.subMode === "work";
-  const nextTask = myDayTasks.find((t) => t._id === nextTaskId);
+  const nextTask = myDayTasks.find((t) => (t.key ?? t._id) === nextTaskId);
 
   const handleEnd = () => {
     const elapsedMins = timer.stop();
@@ -1516,7 +1622,13 @@ function StopwatchView({
       setNextTaskId("");
       return;
     }
-    timer.initStopwatch(nextTask.moduleName || nextTask.title, nextTask.title, nextTask._id);
+    timer.initStopwatch(
+      nextTask.moduleName || nextTask.title,
+      nextTask.title,
+      nextTask._id,
+      nextTask.subTaskId,
+      nextTask.subTaskName,
+    );
     persist();
     setSelectingTask(false);
     forceRender((n) => n + 1);
@@ -1553,6 +1665,7 @@ function StopwatchView({
     return (
       <div className="space-y-4">
         <h3 className="text-lg font-bold font-hand text-3xl text-stone-600">Next Task</h3>
+        {lastSavedSession && <SessionWrapUpCard />}
         <div className="bg-white rounded-xl border border-cream-200 p-4 space-y-3 max-h-64 overflow-y-auto">
           <p className="text-[10px] font-bold text-stone-400 uppercase tracking-wider">
             From My Day
@@ -1595,8 +1708,14 @@ function StopwatchView({
       {density !== "micro" && (
         <div className="max-w-full truncate px-1 font-bold text-stone-600 font-hand text-2xl">
           {isWork
-            ? formatTaskLabel(timer.topic, timer.taskName) || "Working..."
+            ? formatTaskLabel(timer.topic, timer.taskName, timer.subTaskName) || "Working..."
             : "Break"}
+        </div>
+      )}
+
+      {density === "full" && lastSavedSession && !isWork && (
+        <div className="mx-auto max-w-md">
+          <SessionWrapUpCard />
         </div>
       )}
 

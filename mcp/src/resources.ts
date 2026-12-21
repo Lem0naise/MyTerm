@@ -56,4 +56,20 @@ export function registerResources(server: McpServer, bridge: ConvexBridge) {
     "Imported university iCal timetable feeds",
     () => bridge.call("listIcalFeeds"),
   );
+
+  registerJsonResource(
+    server,
+    "exams",
+    "myterm://exams",
+    "Upcoming and past exams linked to modules and projects",
+    () => bridge.call("listExams"),
+  );
+
+  registerJsonResource(
+    server,
+    "planning",
+    "myterm://planning",
+    "Study planning daily budgets, blocked ranges, and My Day auto-fill settings",
+    () => bridge.call("getPlanningSettings"),
+  );
 }

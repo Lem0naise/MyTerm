@@ -14,11 +14,26 @@ const CATEGORY_VALIDATOR = v.optional(v.union(
   v.literal("other"),
 ));
 
-const SUBTASK_VALIDATOR = v.optional(v.array(v.object({
+export const SUBTASK_LINK_VALIDATOR = v.object({
+  label: v.optional(v.string()),
+  url: v.string(),
+});
+
+export const SUBTASK_ITEM_VALIDATOR = v.object({
   id: v.string(),
   title: v.string(),
   done: v.boolean(),
-})));
+  completedAt: v.optional(v.number()),
+  estimateMinutes: v.optional(v.number()),
+  plannedDate: v.optional(v.string()),
+  focusDate: v.optional(v.string()),
+  focusOrder: v.optional(v.number()),
+  dismissedDate: v.optional(v.string()),
+  notes: v.optional(v.string()),
+  links: v.optional(v.array(SUBTASK_LINK_VALIDATOR)),
+});
+
+const SUBTASK_VALIDATOR = v.optional(v.array(SUBTASK_ITEM_VALIDATOR));
 
 // Clearable variants: null explicitly removes a field. Convex drops undefined
 // arguments on the client, so null is the only way to unset a value.
@@ -82,6 +97,15 @@ async function assertModuleOwned(
   if (!module || module.userId !== userId) throw new Error("Module not found");
 }
 
+async function assertExamOwned(
+  ctx: MutationCtx,
+  userId: Id<"users">,
+  examId: Id<"exams">,
+): Promise<void> {
+  const exam = await ctx.db.get(examId);
+  if (!exam || exam.userId !== userId) throw new Error("Exam not found");
+}
+
 async function assertOccurrenceOwned(
   ctx: MutationCtx,
   userId: Id<"users">,
@@ -119,10 +143,95 @@ async function syncLinkedOccurrence(
 const CATEGORY_ORDER = { project: 0, other: 1, lecture_catchup: 2 } as const;
 
 export type TodoCategory = "lecture_catchup" | "project" | "other";
+
+export interface TodoSubTaskLink {
+  label?: string;
+  url: string;
+}
+
 export interface TodoSubTask {
   id: string;
   title: string;
   done: boolean;
+  completedAt?: number;
+  estimateMinutes?: number;
+  plannedDate?: string;
+  focusDate?: string;
+  focusOrder?: number;
+  dismissedDate?: string;
+  notes?: string;
+  links?: TodoSubTaskLink[];
+}
+
+function sanitizeLinks(
+  links: TodoSubTaskLink[] | undefined,
+): TodoSubTaskLink[] | undefined {
+  if (!links) return undefined;
+  const cleaned: TodoSubTaskLink[] = [];
+  for (const link of links) {
+    const url = link.url.trim();
+    if (!url) continue;
+    const label = link.label?.trim();
+    cleaned.push(label ? { label, url } : { url });
+  }
+  return cleaned.length > 0 ? cleaned : undefined;
+}
+
+export function sanitizeSubTasks(
+  subTasks: TodoSubTask[],
+  options?: { previous?: TodoSubTask[]; lenientDates?: boolean },
+): TodoSubTask[] {
+  const prevById = new Map((options?.previous ?? []).map((s) => [s.id, s]));
+  const lenient = options?.lenientDates ?? false;
+
+  return subTasks.map((st) => {
+    const id = st.id.trim();
+    const title = st.title.trim();
+    if (!id) throw new Error("Sub-task id is required");
+    if (!title) throw new Error("Sub-task title is required");
+
+    const prev = prevById.get(id);
+    const done = Boolean(st.done);
+    const completedAt = done
+      ? (st.completedAt ?? prev?.completedAt ?? Date.now())
+      : undefined;
+
+    const cleanDate = (val: string | undefined, field: string) => {
+      if (!val) return undefined;
+      const trimmed = val.trim();
+      if (!trimmed) return undefined;
+      if (isYmd(trimmed)) return trimmed;
+      if (lenient) return undefined;
+      throw new Error(`Invalid sub-task ${field} (expected YYYY-MM-DD)`);
+    };
+
+    const out: TodoSubTask = { id, title, done };
+    if (completedAt !== undefined) out.completedAt = completedAt;
+
+    const est = normalizeEstimate(st.estimateMinutes);
+    if (est !== undefined) out.estimateMinutes = est;
+
+    const plannedDate = cleanDate(st.plannedDate, "plannedDate");
+    if (plannedDate) out.plannedDate = plannedDate;
+
+    const focusDate = cleanDate(st.focusDate, "focusDate");
+    if (focusDate) out.focusDate = focusDate;
+
+    if (focusDate && typeof st.focusOrder === "number" && Number.isFinite(st.focusOrder)) {
+      out.focusOrder = Math.round(st.focusOrder);
+    }
+
+    const dismissedDate = cleanDate(st.dismissedDate, "dismissedDate");
+    if (dismissedDate) out.dismissedDate = dismissedDate;
+
+    const notes = st.notes?.trim();
+    if (notes) out.notes = notes;
+
+    const links = sanitizeLinks(st.links);
+    if (links) out.links = links;
+
+    return out;
+  });
 }
 
 export async function listTodosForUser(
@@ -161,16 +270,19 @@ export async function listTodosForUser(
   const occurrenceIds = [...new Set(sorted.map((t) => t.sourceOccurrenceId).filter(Boolean))];
   const eventIds = [...new Set(sorted.map((t) => t.linkedEventId).filter(Boolean))];
   const moduleIds = [...new Set(sorted.map((t) => t.moduleId).filter(Boolean))];
+  const examIds = [...new Set(sorted.map((t) => t.examId).filter(Boolean))];
 
-  const [occurrences, events, modules] = await Promise.all([
+  const [occurrences, events, modules, exams] = await Promise.all([
     Promise.all(occurrenceIds.map((id) => ctx.db.get(id!))),
     Promise.all(eventIds.map((id) => ctx.db.get(id!))),
     Promise.all(moduleIds.map((id) => ctx.db.get(id!))),
+    Promise.all(examIds.map((id) => ctx.db.get(id!))),
   ]);
 
   const occMap = new Map(occurrences.filter(Boolean).map((o) => [o!._id, o]));
   const eventMap = new Map(events.filter(Boolean).map((e) => [e!._id, e]));
   const modMap = new Map(modules.filter(Boolean).map((m) => [m!._id, m]));
+  const examMap = new Map(exams.filter(Boolean).map((ex) => [ex!._id, ex]));
 
   return sorted.map((todo) => ({
     ...todo,
@@ -182,6 +294,12 @@ export async function listTodosForUser(
       : undefined,
     moduleName: todo.moduleId
       ? (modMap.get(todo.moduleId)?.name as string | undefined)
+      : undefined,
+    examTitle: todo.examId
+      ? (examMap.get(todo.examId)?.title as string | undefined)
+      : undefined,
+    examDate: todo.examId
+      ? (examMap.get(todo.examId)?.date as string | undefined)
       : undefined,
   }));
 }
@@ -201,6 +319,7 @@ export async function createTodoForUser(
     estimateMinutes?: number;
     linkedEventId?: Id<"timetableEvents">;
     moduleId?: Id<"modules">;
+    examId?: Id<"exams">;
     focusDate?: string;
     focusOrder?: number;
     snoozedUntil?: string;
@@ -213,6 +332,7 @@ export async function createTodoForUser(
     await assertOccurrenceOwned(ctx, userId, args.sourceOccurrenceId);
   }
   if (args.moduleId) await assertModuleOwned(ctx, userId, args.moduleId);
+  if (args.examId) await assertExamOwned(ctx, userId, args.examId);
 
   const dueDate = args.dueDate ? optionalDate(args.dueDate, "due date") : undefined;
   const focusDate = args.focusDate ? optionalDate(args.focusDate, "focus date") : undefined;
@@ -230,10 +350,12 @@ export async function createTodoForUser(
     dueDate,
     focusDate,
     snoozedUntil,
+    subTasks: args.subTasks ? sanitizeSubTasks(args.subTasks) : undefined,
     manualProgress:
       args.manualProgress === undefined ? undefined : clampProgress(args.manualProgress),
     estimateMinutes: normalizeEstimate(args.estimateMinutes),
     moduleId,
+    examId: args.examId,
     userId,
     completed: false,
     createdAt: Date.now(),
@@ -255,6 +377,7 @@ export async function updateTodoForUser(
     estimateMinutes?: number | null;
     linkedEventId?: Id<"timetableEvents"> | null;
     moduleId?: Id<"modules"> | null;
+    examId?: Id<"exams"> | null;
     focusDate?: string | null;
     focusOrder?: number;
     snoozedUntil?: string | null;
@@ -274,17 +397,8 @@ export async function updateTodoForUser(
   if (args.dueDate !== undefined) patch.dueDate = optionalDate(args.dueDate, "due date");
   if (args.highPriority !== undefined) patch.highPriority = args.highPriority;
   if (args.category !== undefined) patch.category = args.category ?? undefined;
-  let completionChanged: boolean | null = null;
   if (args.subTasks !== undefined) {
-    patch.subTasks = args.subTasks;
-    if (args.subTasks.length > 0) {
-      const allDone = args.subTasks.every((s) => s.done);
-      if (allDone !== todo.completed) {
-        patch.completed = allDone;
-        patch.completedAt = allDone ? (todo.completedAt ?? Date.now()) : undefined;
-        completionChanged = allDone;
-      }
-    }
+    patch.subTasks = sanitizeSubTasks(args.subTasks, { previous: todo.subTasks });
   }
   if (args.manualProgress !== undefined) {
     patch.manualProgress = clampProgress(args.manualProgress);
@@ -325,17 +439,16 @@ export async function updateTodoForUser(
     const matched = await matchModuleByTitle(ctx, userId, args.title.trim());
     if (matched) patch.moduleId = matched;
   }
+  if (args.examId !== undefined) {
+    if (args.examId) {
+      await assertExamOwned(ctx, userId, args.examId);
+      patch.examId = args.examId;
+    } else {
+      patch.examId = undefined;
+    }
+  }
 
   if (Object.keys(patch).length > 0) await ctx.db.patch(args.id, patch);
-  if (completionChanged !== null) {
-    await syncLinkedOccurrence(
-      ctx,
-      todo.sourceOccurrenceId,
-      args.id,
-      userId,
-      completionChanged,
-    );
-  }
 }
 
 export async function completeTodoForUser(
@@ -370,24 +483,80 @@ export async function updateSubTasksForUser(
 ) {
   const todo = await ctx.db.get(args.id);
   if (!todo || todo.userId !== userId) throw new Error("Not found");
-  const nextCompleted =
-    args.subTasks.length > 0
-      ? args.subTasks.every((s) => s.done)
-      : todo.completed;
-  await ctx.db.patch(args.id, {
-    subTasks: args.subTasks,
-    completed: nextCompleted,
-    completedAt: nextCompleted ? (todo.completedAt ?? Date.now()) : undefined,
-  });
-  if (nextCompleted !== todo.completed) {
-    await syncLinkedOccurrence(
-      ctx,
-      todo.sourceOccurrenceId,
-      args.id,
-      userId,
-      nextCompleted,
-    );
+  const sanitized = sanitizeSubTasks(args.subTasks, { previous: todo.subTasks });
+  await ctx.db.patch(args.id, { subTasks: sanitized });
+}
+
+export async function patchSubTaskForUser(
+  ctx: MutationCtx,
+  userId: Id<"users">,
+  args: {
+    id: Id<"todos">;
+    subTaskId: string;
+    title?: string;
+    done?: boolean;
+    estimateMinutes?: number | null;
+    plannedDate?: string | null;
+    focusDate?: string | null;
+    dismissedDate?: string | null;
+    notes?: string | null;
+    links?: TodoSubTaskLink[] | null;
+  },
+) {
+  const todo = await ctx.db.get(args.id);
+  if (!todo || todo.userId !== userId) throw new Error("Not found");
+  const current = todo.subTasks ?? [];
+  const idx = current.findIndex((s) => s.id === args.subTaskId);
+  if (idx === -1) throw new Error("Sub-task not found");
+
+  const existing = current[idx];
+  const updated: TodoSubTask = { ...existing };
+
+  if (args.title !== undefined) {
+    const title = args.title.trim();
+    if (!title) throw new Error("Sub-task title is required");
+    updated.title = title;
   }
+  if (args.done !== undefined) {
+    updated.done = args.done;
+    updated.completedAt = args.done
+      ? (existing.completedAt ?? Date.now())
+      : undefined;
+  }
+  if (args.estimateMinutes !== undefined) {
+    updated.estimateMinutes = normalizeEstimate(args.estimateMinutes);
+  }
+  if (args.plannedDate !== undefined) {
+    const planned = optionalDate(args.plannedDate, "planned date");
+    updated.plannedDate = planned;
+    if (planned && updated.dismissedDate === planned) {
+      updated.dismissedDate = undefined;
+    }
+  }
+  if (args.focusDate !== undefined) {
+    const focus = optionalDate(args.focusDate, "focus date");
+    updated.focusDate = focus;
+    if (focus) {
+      if (!existing.focusOrder) updated.focusOrder = Date.now();
+      if (updated.dismissedDate === focus) updated.dismissedDate = undefined;
+    } else {
+      updated.focusOrder = undefined;
+    }
+  }
+  if (args.dismissedDate !== undefined) {
+    updated.dismissedDate = optionalDate(args.dismissedDate, "dismissed date");
+  }
+  if (args.notes !== undefined) {
+    updated.notes = optionalText(args.notes);
+  }
+  if (args.links !== undefined) {
+    updated.links = args.links === null ? undefined : sanitizeLinks(args.links);
+  }
+
+  const next = current.map((s, i) => (i === idx ? updated : s));
+  const sanitized = sanitizeSubTasks(next, { previous: current });
+  await ctx.db.patch(args.id, { subTasks: sanitized });
+  return sanitized[idx];
 }
 
 export async function updateProgressForUser(
@@ -428,13 +597,49 @@ export async function reorderTodosForUser(
 export async function setFocusForUser(
   ctx: MutationCtx,
   userId: Id<"users">,
-  args: { id: Id<"todos">; focusDate?: string },
+  args: {
+    id: Id<"todos">;
+    subTaskId?: string;
+    focusDate?: string;
+    dismissDate?: string;
+  },
 ) {
   const todo = await ctx.db.get(args.id);
   if (!todo || todo.userId !== userId) throw new Error("Not found");
   const normalized = args.focusDate
     ? optionalDate(args.focusDate, "focus date")
     : undefined;
+  const normalizedDismiss = args.dismissDate
+    ? optionalDate(args.dismissDate, "dismiss date")
+    : undefined;
+
+  if (args.subTaskId) {
+    const current = todo.subTasks ?? [];
+    const idx = current.findIndex((s) => s.id === args.subTaskId);
+    if (idx === -1) throw new Error("Sub-task not found");
+
+    const next = current.map((s) => {
+      if (s.id !== args.subTaskId) return s;
+      const updated: TodoSubTask = { ...s };
+      if (normalized) {
+        updated.focusDate = normalized;
+        updated.focusOrder = Date.now();
+        if (updated.dismissedDate === normalized) {
+          updated.dismissedDate = undefined;
+        }
+      } else {
+        updated.focusDate = undefined;
+        updated.focusOrder = undefined;
+        if (normalizedDismiss && (args.dismissDate || s.plannedDate === normalizedDismiss)) {
+          updated.dismissedDate = normalizedDismiss;
+        }
+      }
+      return updated;
+    });
+    await ctx.db.patch(args.id, { subTasks: next });
+    return;
+  }
+
   await ctx.db.patch(args.id, {
     focusDate: normalized,
     focusOrder: normalized ? Date.now() : undefined,
@@ -444,13 +649,142 @@ export async function setFocusForUser(
 export async function reorderFocusForUser(
   ctx: MutationCtx,
   userId: Id<"users">,
-  updates: { id: Id<"todos">; focusOrder: number }[],
+  updates: { id: Id<"todos">; subTaskId?: string; focusOrder: number }[],
 ) {
-  for (const { id, focusOrder } of updates) {
+  const subUpdatesByTodo = new Map<Id<"todos">, Map<string, number>>();
+  const taskUpdates: Array<{ id: Id<"todos">; focusOrder: number }> = [];
+
+  for (const u of updates) {
+    if (u.subTaskId) {
+      const map = subUpdatesByTodo.get(u.id) ?? new Map<string, number>();
+      map.set(u.subTaskId, Math.round(u.focusOrder));
+      subUpdatesByTodo.set(u.id, map);
+    } else {
+      taskUpdates.push({ id: u.id, focusOrder: Math.round(u.focusOrder) });
+    }
+  }
+
+  for (const { id, focusOrder } of taskUpdates) {
     const todo = await ctx.db.get(id);
     if (!todo || todo.userId !== userId) continue;
-    await ctx.db.patch(id, { focusOrder: Math.round(focusOrder) });
+    await ctx.db.patch(id, { focusOrder });
   }
+
+  for (const [id, orderBySubId] of subUpdatesByTodo) {
+    const todo = await ctx.db.get(id);
+    if (!todo || todo.userId !== userId || !todo.subTasks) continue;
+    const next = todo.subTasks.map((s) => {
+      const order = orderBySubId.get(s.id);
+      return order !== undefined ? { ...s, focusOrder: order } : s;
+    });
+    await ctx.db.patch(id, { subTasks: next });
+  }
+}
+
+export async function carryOverFocusForUser(
+  ctx: MutationCtx,
+  userId: Id<"users">,
+  args: {
+    action: "move_to_today" | "dismiss";
+    today: string;
+    items: { id: Id<"todos">; subTaskId?: string }[];
+  },
+) {
+  if (!isYmd(args.today)) throw new Error("Invalid today date (expected YYYY-MM-DD)");
+  const baseOrder = Date.now();
+  const subItemsByTodo = new Map<Id<"todos">, Array<{ subTaskId: string; order: number }>>();
+  const taskItems: Array<{ id: Id<"todos">; order: number }> = [];
+
+  for (let i = 0; i < args.items.length; i++) {
+    const item = args.items[i];
+    if (item.subTaskId) {
+      const list = subItemsByTodo.get(item.id) ?? [];
+      list.push({ subTaskId: item.subTaskId, order: baseOrder + i });
+      subItemsByTodo.set(item.id, list);
+    } else {
+      taskItems.push({ id: item.id, order: baseOrder + i });
+    }
+  }
+
+  let updated = 0;
+  for (const { id, order } of taskItems) {
+    const todo = await ctx.db.get(id);
+    if (!todo || todo.userId !== userId) continue;
+    if (args.action === "move_to_today") {
+      await ctx.db.patch(id, { focusDate: args.today, focusOrder: order });
+    } else {
+      await ctx.db.patch(id, { focusDate: undefined, focusOrder: undefined });
+    }
+    updated++;
+  }
+
+  for (const [id, entries] of subItemsByTodo) {
+    const todo = await ctx.db.get(id);
+    if (!todo || todo.userId !== userId || !todo.subTasks) continue;
+    const orderBySub = new Map(entries.map((e) => [e.subTaskId, e.order]));
+    let changed = false;
+    const next = todo.subTasks.map((s) => {
+      const order = orderBySub.get(s.id);
+      if (order === undefined) return s;
+      changed = true;
+      if (args.action === "move_to_today") {
+        return {
+          ...s,
+          focusDate: args.today,
+          focusOrder: order,
+          dismissedDate: s.dismissedDate === args.today ? undefined : s.dismissedDate,
+        };
+      }
+      return {
+        ...s,
+        focusDate: undefined,
+        focusOrder: undefined,
+      };
+    });
+    if (changed) {
+      await ctx.db.patch(id, { subTasks: next });
+      updated += entries.length;
+    }
+  }
+
+  return { updated };
+}
+
+export async function applyRescheduleForUser(
+  ctx: MutationCtx,
+  userId: Id<"users">,
+  moves: { id: Id<"todos">; subTaskId: string; plannedDate: string }[],
+) {
+  const byTodo = new Map<Id<"todos">, Map<string, string>>();
+  for (const move of moves) {
+    if (!isYmd(move.plannedDate)) {
+      throw new Error(`Invalid plannedDate: ${move.plannedDate}`);
+    }
+    const map = byTodo.get(move.id) ?? new Map<string, string>();
+    map.set(move.subTaskId, move.plannedDate);
+    byTodo.set(move.id, map);
+  }
+
+  let applied = 0;
+  for (const [id, dateBySubId] of byTodo) {
+    const todo = await ctx.db.get(id);
+    if (!todo || todo.userId !== userId || !todo.subTasks) continue;
+    let changed = false;
+    const next = todo.subTasks.map((s) => {
+      const newDate = dateBySubId.get(s.id);
+      if (!newDate) return s;
+      changed = true;
+      applied++;
+      return {
+        ...s,
+        plannedDate: newDate,
+        dismissedDate: s.dismissedDate === newDate ? undefined : s.dismissedDate,
+      };
+    });
+    if (changed) await ctx.db.patch(id, { subTasks: next });
+  }
+
+  return { applied };
 }
 
 export async function snoozeTodoForUser(
@@ -532,6 +866,7 @@ export const create = mutation({
     estimateMinutes: v.optional(v.number()),
     linkedEventId: v.optional(v.id("timetableEvents")),
     moduleId: v.optional(v.id("modules")),
+    examId: v.optional(v.id("exams")),
     focusDate: v.optional(v.string()),
     focusOrder: v.optional(v.number()),
     snoozedUntil: v.optional(v.string()),
@@ -556,6 +891,7 @@ export const update = mutation({
     estimateMinutes: v.optional(v.union(v.number(), v.null())),
     linkedEventId: v.optional(v.union(v.id("timetableEvents"), v.null())),
     moduleId: v.optional(v.union(v.id("modules"), v.null())),
+    examId: v.optional(v.union(v.id("exams"), v.null())),
     focusDate: CLEARABLE_STRING,
     focusOrder: v.optional(v.number()),
     snoozedUntil: CLEARABLE_STRING,
@@ -585,16 +921,37 @@ export const remove = mutation({
   },
 });
 
-/** Toggle a single sub-task done/undone; auto-completes parent if all done */
+/** Replace a todo's sub-task list (does not auto-complete the parent task). */
 export const updateSubTasks = mutation({
   args: {
     id: v.id("todos"),
-    subTasks: v.array(v.object({ id: v.string(), title: v.string(), done: v.boolean() })),
+    subTasks: v.array(SUBTASK_ITEM_VALIDATOR),
   },
   handler: async (ctx, args) => {
     const userId = await getAuthUserId(ctx);
     if (!userId) throw new Error("Not authenticated");
     await updateSubTasksForUser(ctx, userId, args);
+  },
+});
+
+/** Atomically patch one sub-task without replacing the whole array. */
+export const patchSubTask = mutation({
+  args: {
+    id: v.id("todos"),
+    subTaskId: v.string(),
+    title: v.optional(v.string()),
+    done: v.optional(v.boolean()),
+    estimateMinutes: v.optional(v.union(v.number(), v.null())),
+    plannedDate: CLEARABLE_STRING,
+    focusDate: CLEARABLE_STRING,
+    dismissedDate: CLEARABLE_STRING,
+    notes: CLEARABLE_STRING,
+    links: v.optional(v.union(v.array(SUBTASK_LINK_VALIDATOR), v.null())),
+  },
+  handler: async (ctx, args) => {
+    const userId = await getAuthUserId(ctx);
+    if (!userId) throw new Error("Not authenticated");
+    return await patchSubTaskForUser(ctx, userId, args);
   },
 });
 
@@ -633,9 +990,14 @@ export const reorder = mutation({
   },
 });
 
-/** Add a todo to "My Day" for a date, or remove it (focusDate undefined). */
+/** Add a todo or sub-task to "My Day" for a date, or remove it (focusDate undefined). */
 export const setFocus = mutation({
-  args: { id: v.id("todos"), focusDate: v.optional(v.string()) },
+  args: {
+    id: v.id("todos"),
+    subTaskId: v.optional(v.string()),
+    focusDate: v.optional(v.string()),
+    dismissDate: v.optional(v.string()),
+  },
   handler: async (ctx, args) => {
     const userId = await getAuthUserId(ctx);
     if (!userId) throw new Error("Not authenticated");
@@ -646,12 +1008,55 @@ export const setFocus = mutation({
 /** Batch-update focusOrder for drag-to-reorder within "My Day". */
 export const reorderFocus = mutation({
   args: {
-    updates: v.array(v.object({ id: v.id("todos"), focusOrder: v.number() })),
+    updates: v.array(
+      v.object({
+        id: v.id("todos"),
+        subTaskId: v.optional(v.string()),
+        focusOrder: v.number(),
+      }),
+    ),
   },
   handler: async (ctx, { updates }) => {
     const userId = await getAuthUserId(ctx);
     if (!userId) throw new Error("Not authenticated");
     await reorderFocusForUser(ctx, userId, updates);
+  },
+});
+
+/** Move or dismiss unfinished My Day items carried over from past dates. */
+export const carryOverFocus = mutation({
+  args: {
+    action: v.union(v.literal("move_to_today"), v.literal("dismiss")),
+    today: v.string(),
+    items: v.array(
+      v.object({
+        id: v.id("todos"),
+        subTaskId: v.optional(v.string()),
+      }),
+    ),
+  },
+  handler: async (ctx, args) => {
+    const userId = await getAuthUserId(ctx);
+    if (!userId) throw new Error("Not authenticated");
+    return await carryOverFocusForUser(ctx, userId, args);
+  },
+});
+
+/** Apply plannedDate updates across one or more projects' sub-tasks. */
+export const applyReschedule = mutation({
+  args: {
+    moves: v.array(
+      v.object({
+        id: v.id("todos"),
+        subTaskId: v.string(),
+        plannedDate: v.string(),
+      }),
+    ),
+  },
+  handler: async (ctx, { moves }) => {
+    const userId = await getAuthUserId(ctx);
+    if (!userId) throw new Error("Not authenticated");
+    return await applyRescheduleForUser(ctx, userId, moves);
   },
 });
 
@@ -778,7 +1183,9 @@ export const importMany = mutation({
           : undefined,
         createdAt,
         category: item.category ?? "other",
-        subTasks: item.subTasks,
+        subTasks: item.subTasks
+          ? sanitizeSubTasks(item.subTasks, { lenientDates: true })
+          : undefined,
         manualProgress:
           item.manualProgress === undefined
             ? undefined

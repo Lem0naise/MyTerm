@@ -121,6 +121,7 @@ export async function getEventsForDateForUser(
           estimateMinutes: todo.estimateMinutes,
           linkedEventId: todo.linkedEventId,
           moduleId: todo.moduleId,
+          examId: todo.examId,
           focusDate: todo.focusDate,
           snoozedUntil: todo.snoozedUntil,
         };

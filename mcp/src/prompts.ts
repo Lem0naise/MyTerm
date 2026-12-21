@@ -19,9 +19,9 @@ export function registerPrompts(server: McpServer) {
             type: "text",
             text: [
               `Help me plan my study day for ${date}.`,
-              `1. Call get_daily_briefing(date="${date}") to inspect my lectures, My Day list, overdue/due-today tasks, active projects, and focus streak.`,
-              `2. Identify free study blocks between lectures.`,
-              `3. Recommend which urgent or high-priority tasks to add to My Day (ask before mutating if you're unsure, or apply with set_my_day if I confirm) and suggest Pomodoro blocks matched to task effort estimates.`,
+              `1. Call get_daily_briefing(date="${date}") to inspect my lectures, My Day entries (including auto-filled planned sub-tasks), carry-over items, behind-schedule backlog, exam countdowns, daily budget, overdue/due-today tasks, active projects, and focus streak.`,
+              `2. Identify free study blocks between lectures and check whether today's planned minutes exceed my daily budget (or if today is blocked).`,
+              `3. Recommend whether to move/dismiss carry-over items (carry_over_my_day), reschedule behind steps (reschedule_subtasks with dryRun=true first), or add urgent tasks/sub-tasks to My Day (set_my_day), and suggest Pomodoro blocks matched to estimates.`,
             ].join("\n"),
           },
         },

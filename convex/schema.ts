@@ -95,6 +95,17 @@ export default defineSchema({
       id: v.string(),
       title: v.string(),
       done: v.boolean(),
+      completedAt: v.optional(v.number()),
+      estimateMinutes: v.optional(v.number()),
+      plannedDate: v.optional(v.string()),
+      focusDate: v.optional(v.string()),
+      focusOrder: v.optional(v.number()),
+      dismissedDate: v.optional(v.string()),
+      notes: v.optional(v.string()),
+      links: v.optional(v.array(v.object({
+        label: v.optional(v.string()),
+        url: v.string(),
+      }))),
     }))),
     // Manual progress override (0-100); used when no subTasks or alongside them
     manualProgress: v.optional(v.number()),
@@ -106,6 +117,8 @@ export default defineSchema({
     manualOrder: v.optional(v.number()),
     // Module assignment (auto from linked event, or manual override)
     moduleId: v.optional(v.id("modules")),
+    // Optional link to an upcoming exam for countdown & rescheduling
+    examId: v.optional(v.id("exams")),
     // "My Day" planning: date this task is committed to, plus order within it
     focusDate: v.optional(v.string()),
     focusOrder: v.optional(v.number()),
@@ -124,8 +137,42 @@ export default defineSchema({
     topic: v.string(),
     taskId: v.optional(v.id("todos")),
     taskName: v.optional(v.string()),
+    subTaskId: v.optional(v.string()),
+    subTaskName: v.optional(v.string()),
+    notes: v.optional(v.string()),
     createdAt: v.number(),
   })
     .index("by_user", ["userId"])
     .index("by_user_date", ["userId", "date"]),
+
+  // Upcoming exams for countdowns and workload pacing
+  exams: defineTable({
+    userId: v.id("users"),
+    moduleId: v.optional(v.id("modules")),
+    title: v.string(),
+    date: v.string(), // YYYY-MM-DD
+    time: v.optional(v.string()), // HH:MM
+    location: v.optional(v.string()),
+    notes: v.optional(v.string()),
+    createdAt: v.number(),
+  })
+    .index("by_user", ["userId"])
+    .index("by_module", ["moduleId"]),
+
+  // Per-user study planning budget, blocked date ranges, and My Day auto-fill
+  userPlanning: defineTable({
+    userId: v.id("users"),
+    defaultDailyBudgetMinutes: v.optional(v.number()),
+    dailyBudgets: v.optional(v.array(v.object({
+      date: v.string(),
+      minutes: v.number(),
+    }))),
+    blockedRanges: v.optional(v.array(v.object({
+      id: v.string(),
+      startDate: v.string(),
+      endDate: v.string(),
+      label: v.string(),
+    }))),
+    autoFillPlannedToMyDay: v.optional(v.boolean()),
+  }).index("by_user", ["userId"]),
 });

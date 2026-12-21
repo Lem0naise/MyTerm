@@ -1,8 +1,11 @@
 import { lazy, Suspense, useCallback, useMemo, useState, type ReactNode } from "react";
-import { useTaskSpent } from "../../data/usePomoSessions";
+import { aggregateSpent } from "../../../convex/lib/planning";
+import { usePlanning } from "../../data/usePlanning";
+import { usePomoSessions } from "../../data/usePomoSessions";
 import { useTodos } from "../../data/useTodos";
 import { useTodayLocal } from "../../hooks/useTodayLocal";
-import { isFocusToday } from "../../lib/tasks";
+import { aggregateTaskSpent } from "../../lib/pomo";
+import { isFocusToday, isSubTaskInMyDay } from "../../lib/tasks";
 import type { LinkedTodo, SubTask, Todo } from "../../lib/types";
 import type { StartableTask } from "../pomo/startForTask";
 import type { TodoFormValues } from "../todos/TodoModal";
@@ -42,7 +45,9 @@ function TaskEditorHost({
         estimateMinutes: values.estimateMinutes,
         linkedEventId: values.linkedEventId,
         moduleId: values.moduleId,
-        subTasks: isProject ? values.subTasks : [],
+        examId: values.examId,
+        // Never wipe steps when switching a task's category away from project.
+        subTasks: values.subTasks,
         manualProgress: isProject ? values.manualProgress : undefined,
       });
     }
@@ -55,7 +60,8 @@ function TaskEditorHost({
       estimateMinutes: values.estimateMinutes ?? undefined,
       linkedEventId: values.linkedEventId ?? undefined,
       moduleId: values.moduleId ?? undefined,
-      subTasks: isProject ? values.subTasks : undefined,
+      examId: values.examId ?? undefined,
+      subTasks: values.subTasks.length > 0 ? values.subTasks : undefined,
       manualProgress: isProject ? values.manualProgress : undefined,
     });
   };
@@ -72,6 +78,10 @@ function TaskEditorHost({
   );
 }
 
+function genSubTaskId(): string {
+  return Math.random().toString(36).slice(2, 10);
+}
+
 function TaskFocusHost({
   focusId,
   onClose,
@@ -84,21 +94,24 @@ function TaskFocusHost({
   onStartPomo?: (task: StartableTask) => void;
 }) {
   const { todos, actions } = useTodos({ includeCompleted: true });
-  const spentByTask = useTaskSpent(todos);
+  const { sessions, updateSession } = usePomoSessions();
+  const { planning } = usePlanning();
   const confirm = useConfirm();
   const today = useTodayLocal();
+
+  const spentByTask = useMemo(
+    () => aggregateTaskSpent(todos, sessions),
+    [todos, sessions],
+  );
+  const aggregatedSpent = useMemo(() => aggregateSpent(sessions), [sessions]);
 
   const focusTodo = todos?.find((todo) => todo._id === focusId) ?? null;
   if (!focusTodo) return null;
 
   const toggleSubTask = (todo: Todo, subTaskId: string) => {
-    if (!todo.subTasks) return;
-    const next: SubTask[] = todo.subTasks.map((subTask) =>
-      subTask.id === subTaskId
-        ? { ...subTask, done: !subTask.done }
-        : subTask,
-    );
-    void actions.updateSubTasks(todo._id, next);
+    const existing = todo.subTasks?.find((s) => s.id === subTaskId);
+    if (!existing) return;
+    void actions.patchSubTask(todo._id, subTaskId, { done: !existing.done });
   };
 
   const deleteTodo = async (todo: Todo) => {
@@ -122,12 +135,52 @@ function TaskFocusHost({
     onClose();
   };
 
+  const handleStartSubTaskPomo = (todo: Todo, subTask: SubTask) => {
+    onStartPomo?.({
+      _id: todo._id,
+      title: todo.title,
+      moduleName: todo.moduleName,
+      subTaskId: subTask.id,
+      subTaskName: subTask.title,
+    });
+    onClose();
+  };
+
+  const handleAddSubTask = (title: string, estimateMinutes?: number, plannedDate?: string) => {
+    const next: SubTask[] = [
+      ...(focusTodo.subTasks ?? []),
+      {
+        id: genSubTaskId(),
+        title: title.trim(),
+        done: false,
+        estimateMinutes: estimateMinutes && estimateMinutes > 0 ? Math.round(estimateMinutes) : undefined,
+        plannedDate: plannedDate || undefined,
+      },
+    ];
+    void actions.updateSubTasks(focusTodo._id, next);
+  };
+
+  const handleToggleSubTaskFocus = (subTask: SubTask) => {
+    const inMyDay = isSubTaskInMyDay(
+      focusTodo,
+      subTask,
+      today,
+      planning.autoFillPlannedToMyDay,
+    );
+    void actions.setFocus(focusTodo._id, inMyDay ? undefined : today, {
+      subTaskId: subTask.id,
+      dismissDate: today,
+    });
+  };
+
   return (
     <Suspense fallback={null}>
       <TaskFocusModal
         todo={focusTodo}
         today={today}
         spent={spentByTask.get(focusTodo._id)}
+        aggregatedSpent={aggregatedSpent}
+        autoFillPlanned={planning.autoFillPlannedToMyDay}
         onClose={onClose}
         onToggleDone={() => {
           const wasCompleted = focusTodo.completed;
@@ -149,6 +202,15 @@ function TaskFocusHost({
         }
         onSnooze={(until) => void actions.snooze(focusTodo._id, until)}
         onSubTaskToggle={(subTaskId) => toggleSubTask(focusTodo, subTaskId)}
+        onPatchSubTask={(subTaskId, patch) =>
+          void actions.patchSubTask(focusTodo._id, subTaskId, patch)
+        }
+        onToggleSubTaskFocus={handleToggleSubTaskFocus}
+        onAddSubTask={handleAddSubTask}
+        onReorderSubTasks={(nextSubTasks) =>
+          void actions.updateSubTasks(focusTodo._id, nextSubTasks)
+        }
+        onUpdateSession={updateSession}
         onProgressChange={(value) =>
           void actions.updateProgress(focusTodo._id, value)
         }
@@ -157,6 +219,11 @@ function TaskFocusHost({
         }
         onStartPomo={
           onStartPomo ? () => handleStartPomo(focusTodo) : undefined
+        }
+        onStartSubTaskPomo={
+          onStartPomo
+            ? (subTask) => handleStartSubTaskPomo(focusTodo, subTask)
+            : undefined
         }
       />
     </Suspense>

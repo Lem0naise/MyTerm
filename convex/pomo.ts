@@ -42,6 +42,9 @@ export async function addPomoForUser(
     topic: string;
     taskId?: Id<"todos">;
     taskName?: string;
+    subTaskId?: string;
+    subTaskName?: string;
+    notes?: string;
   },
 ) {
   if (!isYmd(args.date)) throw new Error("Invalid date");
@@ -50,14 +53,29 @@ export async function addPomoForUser(
   // drop the dangling link instead of failing the save.
   let taskId: Id<"todos"> | undefined = args.taskId;
   let taskName = args.taskName?.trim() || undefined;
+  let subTaskId = args.subTaskId?.trim() || undefined;
+  let subTaskName = args.subTaskName?.trim() || undefined;
+  const notes = args.notes?.trim() || undefined;
+
   if (taskId) {
     const todo = await ctx.db.get(taskId);
     if (!todo || todo.userId !== userId) {
       taskId = undefined;
       taskName = undefined;
-    } else if (!taskName) {
-      taskName = todo.title;
+      subTaskId = undefined;
+    } else {
+      if (!taskName) taskName = todo.title;
+      if (subTaskId) {
+        const subTask = (todo.subTasks ?? []).find((s) => s.id === subTaskId);
+        if (subTask) {
+          if (!subTaskName) subTaskName = subTask.title;
+        } else {
+          subTaskId = undefined;
+        }
+      }
     }
+  } else {
+    subTaskId = undefined;
   }
 
   return await ctx.db.insert("pomoSessions", {
@@ -68,8 +86,98 @@ export async function addPomoForUser(
     topic: args.topic.trim() || "Work",
     taskId,
     taskName,
+    subTaskId,
+    subTaskName,
+    notes,
     createdAt: Date.now(),
   });
+}
+
+export async function updatePomoForUser(
+  ctx: MutationCtx,
+  userId: Id<"users">,
+  args: {
+    id: Id<"pomoSessions">;
+    notes?: string | null;
+    topic?: string;
+    taskId?: Id<"todos"> | null;
+    taskName?: string | null;
+    subTaskId?: string | null;
+    subTaskName?: string | null;
+  },
+) {
+  const session = await ctx.db.get(args.id);
+  if (!session || session.userId !== userId) throw new Error("Not found");
+
+  const patch: Record<string, unknown> = {};
+
+  if (args.notes !== undefined) {
+    patch.notes = args.notes === null ? undefined : (args.notes.trim() || undefined);
+  }
+  if (args.topic !== undefined) {
+    patch.topic = args.topic.trim() || "Work";
+  }
+
+  let effectiveTaskId: Id<"todos"> | undefined = session.taskId;
+  if (args.taskId !== undefined) {
+    if (args.taskId === null) {
+      patch.taskId = undefined;
+      patch.taskName = args.taskName === undefined || args.taskName === null
+        ? undefined
+        : (args.taskName.trim() || undefined);
+      patch.subTaskId = undefined;
+      patch.subTaskName = undefined;
+      effectiveTaskId = undefined;
+    } else {
+      const todo = await ctx.db.get(args.taskId);
+      if (!todo || todo.userId !== userId) throw new Error("Task not found");
+      patch.taskId = args.taskId;
+      effectiveTaskId = args.taskId;
+      patch.taskName =
+        args.taskName === null
+          ? undefined
+          : (args.taskName?.trim() || todo.title);
+      if (args.subTaskId === undefined && args.taskId !== session.taskId) {
+        patch.subTaskId = undefined;
+        patch.subTaskName = undefined;
+      }
+    }
+  } else if (args.taskName !== undefined) {
+    patch.taskName = args.taskName === null ? undefined : (args.taskName.trim() || undefined);
+  }
+
+  if (args.subTaskId !== undefined && args.taskId !== null) {
+    if (args.subTaskId === null) {
+      patch.subTaskId = undefined;
+      patch.subTaskName = undefined;
+    } else {
+      const trimmed = args.subTaskId.trim();
+      if (!trimmed) {
+        patch.subTaskId = undefined;
+        patch.subTaskName = undefined;
+      } else if (!effectiveTaskId) {
+        patch.subTaskId = undefined;
+        patch.subTaskName =
+          args.subTaskName === null ? undefined : (args.subTaskName?.trim() || undefined);
+      } else {
+        const todo = await ctx.db.get(effectiveTaskId);
+        const subTask = todo && todo.userId === userId
+          ? (todo.subTasks ?? []).find((s) => s.id === trimmed)
+          : undefined;
+        if (!subTask) throw new Error("Sub-task not found on linked task");
+        patch.subTaskId = subTask.id;
+        patch.subTaskName =
+          args.subTaskName === null
+            ? undefined
+            : (args.subTaskName?.trim() || subTask.title);
+      }
+    }
+  } else if (args.subTaskName !== undefined && args.taskId !== null) {
+    patch.subTaskName =
+      args.subTaskName === null ? undefined : (args.subTaskName.trim() || undefined);
+  }
+
+  if (Object.keys(patch).length > 0) await ctx.db.patch(args.id, patch);
 }
 
 export async function removePomoForUser(
@@ -113,11 +221,31 @@ export const add = mutation({
     topic: v.string(),
     taskId: v.optional(v.id("todos")),
     taskName: v.optional(v.string()),
+    subTaskId: v.optional(v.string()),
+    subTaskName: v.optional(v.string()),
+    notes: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
     const userId = await getAuthUserId(ctx);
     if (!userId) throw new Error("Not authenticated");
     return await addPomoForUser(ctx, userId, args);
+  },
+});
+
+export const update = mutation({
+  args: {
+    id: v.id("pomoSessions"),
+    notes: v.optional(v.union(v.string(), v.null())),
+    topic: v.optional(v.string()),
+    taskId: v.optional(v.union(v.id("todos"), v.null())),
+    taskName: v.optional(v.union(v.string(), v.null())),
+    subTaskId: v.optional(v.union(v.string(), v.null())),
+    subTaskName: v.optional(v.union(v.string(), v.null())),
+  },
+  handler: async (ctx, args) => {
+    const userId = await getAuthUserId(ctx);
+    if (!userId) throw new Error("Not authenticated");
+    await updatePomoForUser(ctx, userId, args);
   },
 });
 
@@ -152,6 +280,9 @@ export const importMany = mutation({
         topic: v.string(),
         taskId: v.optional(v.id("todos")),
         taskName: v.optional(v.string()),
+        subTaskId: v.optional(v.string()),
+        subTaskName: v.optional(v.string()),
+        notes: v.optional(v.string()),
       }),
     ),
   },
@@ -175,12 +306,17 @@ export const importMany = mutation({
     ) => [date, time, minutes, topic, taskName ?? ""].join("\u0000");
     const byKey = new Map<
       string,
-      { id: Id<"pomoSessions">; taskId?: Id<"todos"> }
+      { id: Id<"pomoSessions">; taskId?: Id<"todos">; subTaskId?: string; notes?: string }
     >();
     for (const session of existing) {
       byKey.set(
         keyOf(session.date, session.time, session.minutes, session.topic, session.taskName),
-        { id: session._id, taskId: session.taskId },
+        {
+          id: session._id,
+          taskId: session.taskId,
+          subTaskId: session.subTaskId,
+          notes: session.notes,
+        },
       );
     }
 
@@ -193,22 +329,49 @@ export const importMany = mutation({
       const topic = item.topic.trim() || "Work";
       let taskId = item.taskId;
       let taskName = item.taskName?.trim() || undefined;
+      let subTaskId = item.subTaskId?.trim() || undefined;
+      let subTaskName = item.subTaskName?.trim() || undefined;
+      const notes = item.notes?.trim() || undefined;
       if (taskId) {
         const todo = await ctx.db.get(taskId);
         if (!todo || todo.userId !== userId) {
           taskId = undefined;
-        } else if (!taskName) {
-          taskName = todo.title;
+          subTaskId = undefined;
+        } else {
+          if (!taskName) taskName = todo.title;
+          if (subTaskId) {
+            const subTask = (todo.subTasks ?? []).find((s) => s.id === subTaskId);
+            if (subTask) {
+              if (!subTaskName) subTaskName = subTask.title;
+            } else {
+              subTaskId = undefined;
+            }
+          }
         }
+      } else {
+        subTaskId = undefined;
       }
 
       const key = keyOf(item.date, time, minutes, topic, taskName);
       const duplicate = byKey.get(key);
       if (duplicate) {
-        // A previous attempt imported the session without its task link.
+        const patch: Record<string, unknown> = {};
         if (taskId && !duplicate.taskId) {
-          await ctx.db.patch(duplicate.id, { taskId, taskName });
+          patch.taskId = taskId;
+          patch.taskName = taskName;
           duplicate.taskId = taskId;
+        }
+        if (subTaskId && !duplicate.subTaskId && (taskId || duplicate.taskId)) {
+          patch.subTaskId = subTaskId;
+          patch.subTaskName = subTaskName;
+          duplicate.subTaskId = subTaskId;
+        }
+        if (notes && !duplicate.notes) {
+          patch.notes = notes;
+          duplicate.notes = notes;
+        }
+        if (Object.keys(patch).length > 0) {
+          await ctx.db.patch(duplicate.id, patch);
         }
         continue;
       }
@@ -221,9 +384,12 @@ export const importMany = mutation({
         topic,
         taskId,
         taskName,
+        subTaskId,
+        subTaskName,
+        notes,
         createdAt: Date.now(),
       });
-      byKey.set(key, { id, taskId });
+      byKey.set(key, { id, taskId, subTaskId, notes });
       imported++;
     }
     return { imported };

@@ -3,28 +3,44 @@ import type { Id } from "./_generated/dataModel";
 import { v } from "convex/values";
 import { datesBetween, dayOfWeekYmd, isYmd } from "./lib/dates";
 import {
-  aggregateSpentByTask,
   computeDailyTotals,
   computeRangeStats,
-  computeTaskProgress,
   getCurrentStreakYmd,
   getRangeStartYmd,
   getSessionsInRangeYmd,
   isBreakSession,
 } from "./lib/focusStats";
+import {
+  aggregateSpent,
+  computeBehindSchedule,
+  computeExamCountdowns,
+  computeProjectProgress,
+  computeSubTaskProgress,
+  getEffectiveDailyBudget,
+  isDateBlocked,
+  planReschedule,
+  selectCarryOverEntries,
+  selectMyDayEntries,
+  subTaskSpentKey,
+} from "./lib/planning";
 import { getViewerForUser } from "./users";
 import {
+  applyRescheduleForUser,
   bulkRemoveTodosForUser,
   bulkUpdateTodosForUser,
+  carryOverFocusForUser,
   completeTodoForUser,
   createTodoForUser,
   listTodosForUser,
+  patchSubTaskForUser,
   removeTodoForUser,
   reorderFocusForUser,
   reorderTodosForUser,
   setEstimateForUser,
   setFocusForUser,
   snoozeTodoForUser,
+  SUBTASK_ITEM_VALIDATOR,
+  SUBTASK_LINK_VALIDATOR,
   updateProgressForUser,
   updateSubTasksForUser,
   updateTodoForUser,
@@ -61,7 +77,18 @@ import {
   clearAllPomoForUser,
   listPomoForUser,
   removePomoForUser,
+  updatePomoForUser,
 } from "./pomo";
+import {
+  createExamForUser,
+  listExamsForUser,
+  removeExamForUser,
+  updateExamForUser,
+} from "./exams";
+import {
+  getPlanningForUser,
+  updatePlanningForUser,
+} from "./planning";
 
 const CATEGORY_OPT = v.optional(
   v.union(
@@ -79,11 +106,7 @@ const CLEARABLE_CATEGORY = v.optional(
     v.null(),
   ),
 );
-const SUBTASK_ITEM = v.object({
-  id: v.string(),
-  title: v.string(),
-  done: v.boolean(),
-});
+const SUBTASK_ITEM = SUBTASK_ITEM_VALIDATOR;
 
 // ---------------------------------------------------------------------------
 // Queries
@@ -101,19 +124,25 @@ export const getDailyBriefing = internalQuery({
   handler: async (ctx, { userId, date }) => {
     if (!isYmd(date)) throw new Error("Invalid date (expected YYYY-MM-DD)");
     const dow = dayOfWeekYmd(date);
-    const [timetable, activeTodos, sessions] = await Promise.all([
+    const [timetable, activeTodos, sessions, exams, planning] = await Promise.all([
       getEventsForDateForUser(ctx, userId, date, dow),
       listTodosForUser(ctx, userId, false),
       listPomoForUser(ctx, userId),
+      listExamsForUser(ctx, userId),
+      getPlanningForUser(ctx, userId),
     ]);
 
-    const spentMap = aggregateSpentByTask(sessions);
+    const spent = aggregateSpent(sessions);
     const enrich = (t: (typeof activeTodos)[number]) => {
-      const spent = spentMap.get(t._id);
+      const progress = computeProjectProgress(t, spent);
       return {
         ...t,
-        progressPercent: computeTaskProgress(t),
-        spentMinutes: spent?.minutes ?? 0,
+        progressPercent: progress.progressPercent,
+        stepPercent: progress.stepPercent,
+        effortPercent: progress.effortPercent,
+        spentMinutes: progress.spentMinutes,
+        remainingMinutes: progress.remainingMinutes,
+        allStepsDone: progress.allStepsDone,
       };
     };
 
@@ -125,6 +154,84 @@ export const getDailyBriefing = internalQuery({
       .filter((t) => t.focusDate === date)
       .sort((a, b) => (a.focusOrder ?? Infinity) - (b.focusOrder ?? Infinity))
       .map(enrich);
+
+    const rawMyDayEntries = selectMyDayEntries(
+      activeTodos,
+      date,
+      planning.autoFillPlannedToMyDay,
+    );
+    let plannedMinutesToday = 0;
+    const myDayEntries = rawMyDayEntries.map((entry) => {
+      if (entry.kind === "subtask") {
+        const subSpent =
+          spent.bySubTask.get(subTaskSpentKey(entry.taskId, entry.subTaskId))?.minutes ?? 0;
+        const est = entry.subTask.estimateMinutes ?? null;
+        const remainingMinutes = est !== null ? Math.max(0, est - subSpent) : null;
+        plannedMinutesToday += remainingMinutes ?? 0;
+        return {
+          kind: "subtask" as const,
+          key: entry.key,
+          taskId: entry.taskId,
+          taskTitle: entry.todo.title,
+          moduleName: entry.todo.moduleName,
+          subTaskId: entry.subTaskId,
+          title: entry.subTask.title,
+          done: entry.subTask.done,
+          plannedDate: entry.subTask.plannedDate ?? null,
+          focusDate: entry.subTask.focusDate ?? null,
+          estimateMinutes: est,
+          spentMinutes: subSpent,
+          remainingMinutes,
+          progressPercent: computeSubTaskProgress(entry.subTask, subSpent),
+          autoFilled: entry.autoFilled,
+          focusOrder: entry.focusOrder ?? null,
+        };
+      }
+      const progress = computeProjectProgress(entry.todo, spent);
+      plannedMinutesToday += progress.remainingMinutes ?? 0;
+      return {
+        kind: "task" as const,
+        key: entry.key,
+        taskId: entry.taskId,
+        title: entry.todo.title,
+        category: entry.todo.category ?? "other",
+        moduleName: entry.todo.moduleName,
+        dueDate: entry.todo.dueDate ?? null,
+        estimateMinutes: progress.estimateMinutes,
+        spentMinutes: progress.spentMinutes,
+        remainingMinutes: progress.remainingMinutes,
+        progressPercent: progress.progressPercent,
+        focusOrder: entry.focusOrder ?? null,
+      };
+    });
+
+    const carryOver = selectCarryOverEntries(activeTodos, date).map((entry) => {
+      if (entry.kind === "subtask") {
+        return {
+          kind: "subtask" as const,
+          taskId: entry.taskId,
+          taskTitle: entry.todo.title,
+          subTaskId: entry.subTaskId,
+          title: entry.subTask.title,
+          focusDate: entry.subTask.focusDate ?? null,
+          plannedDate: entry.subTask.plannedDate ?? null,
+          estimateMinutes: entry.subTask.estimateMinutes ?? null,
+        };
+      }
+      return {
+        kind: "task" as const,
+        taskId: entry.taskId,
+        title: entry.todo.title,
+        focusDate: entry.todo.focusDate ?? null,
+        dueDate: entry.todo.dueDate ?? null,
+        estimateMinutes: entry.todo.estimateMinutes ?? null,
+      };
+    });
+
+    const behindSchedule = computeBehindSchedule(activeTodos, date);
+    const examCountdowns = computeExamCountdowns(exams, activeTodos, spent, planning, date);
+    const dailyBudgetMinutes = getEffectiveDailyBudget(planning, date);
+    const isTodayBlocked = isDateBlocked(date, planning.blockedRanges);
 
     const overdue = notSnoozed
       .filter((t) => t.dueDate && t.dueDate < date)
@@ -150,6 +257,17 @@ export const getDailyBriefing = internalQuery({
       dayOfWeek: dow,
       timetable,
       myDay,
+      myDayEntries,
+      carryOver,
+      behindSchedule,
+      examCountdowns,
+      planning: {
+        dailyBudgetMinutes,
+        plannedMinutesToday: Math.round(plannedMinutesToday),
+        blockedRanges: planning.blockedRanges,
+        isTodayBlocked,
+        autoFillPlannedToMyDay: planning.autoFillPlannedToMyDay,
+      },
       overdue,
       dueToday,
       activeProjects,
@@ -246,7 +364,7 @@ export const listTasks = internalQuery({
       listTodosForUser(ctx, args.userId, args.includeCompleted),
       listPomoForUser(ctx, args.userId),
     ]);
-    const spentMap = aggregateSpentByTask(sessions);
+    const spent = aggregateSpent(sessions);
     const searchLower = args.search?.trim().toLowerCase();
 
     let filtered = todos.filter((t) => {
@@ -279,12 +397,17 @@ export const listTasks = internalQuery({
     return {
       totalMatched,
       tasks: filtered.map((t) => {
-        const spent = spentMap.get(t._id);
+        const taskSpent = spent.byTask.get(t._id);
+        const progress = computeProjectProgress(t, spent);
         return {
           ...t,
-          progressPercent: computeTaskProgress(t),
-          spentMinutes: spent?.minutes ?? 0,
-          focusSessionCount: spent?.sessionCount ?? 0,
+          progressPercent: progress.progressPercent,
+          stepPercent: progress.stepPercent,
+          effortPercent: progress.effortPercent,
+          remainingMinutes: progress.remainingMinutes,
+          allStepsDone: progress.allStepsDone,
+          spentMinutes: taskSpent?.minutes ?? 0,
+          focusSessionCount: taskSpent?.sessionCount ?? 0,
         };
       }),
     };
@@ -297,27 +420,50 @@ export const getTask = internalQuery({
     const todo = await ctx.db.get(id);
     if (!todo || todo.userId !== userId) throw new Error("Task not found");
 
-    const [occ, event, mod, sessions] = await Promise.all([
+    const [occ, event, mod, exam, sessions] = await Promise.all([
       todo.sourceOccurrenceId ? ctx.db.get(todo.sourceOccurrenceId) : null,
       todo.linkedEventId ? ctx.db.get(todo.linkedEventId) : null,
       todo.moduleId ? ctx.db.get(todo.moduleId) : null,
+      todo.examId ? ctx.db.get(todo.examId) : null,
       listPomoForUser(ctx, userId),
     ]);
 
     const taskSessions = sessions.filter(
       (s) => s.taskId === id && !isBreakSession(s),
     );
-    const spentMinutes = Math.round(
-      taskSessions.reduce((sum, s) => sum + s.minutes, 0),
-    );
+    const spent = aggregateSpent(taskSessions);
+    const progress = computeProjectProgress(todo, spent);
+    const enrichedSubTasks = (todo.subTasks ?? []).map((st) => {
+      const subSpent = spent.bySubTask.get(subTaskSpentKey(todo._id, st.id));
+      const spentMinutes = subSpent?.minutes ?? 0;
+      const est = st.estimateMinutes ?? null;
+      return {
+        ...st,
+        spentMinutes,
+        sessionCount: subSpent?.sessionCount ?? 0,
+        progressPercent: computeSubTaskProgress(st, spentMinutes),
+        remainingMinutes:
+          est !== null ? (st.done ? 0 : Math.max(0, est - spentMinutes)) : null,
+      };
+    });
 
     return {
       ...todo,
+      subTasks: todo.subTasks ? enrichedSubTasks : undefined,
       sourceOccurrenceDate: occ?.date,
       linkedEventTitle: event?.title,
       moduleName: mod?.name,
-      progressPercent: computeTaskProgress(todo),
-      spentMinutes,
+      examTitle: exam?.title,
+      examDate: exam?.date,
+      progressPercent: progress.progressPercent,
+      stepPercent: progress.stepPercent,
+      effortPercent: progress.effortPercent,
+      completedSteps: progress.completedSteps,
+      totalSteps: progress.totalSteps,
+      allStepsDone: progress.allStepsDone,
+      effectiveEstimateMinutes: progress.estimateMinutes,
+      remainingMinutes: progress.remainingMinutes,
+      spentMinutes: progress.spentMinutes,
       focusSessions: taskSessions,
     };
   },
@@ -410,7 +556,7 @@ export const getTaskFocusSummary = internalQuery({
       listTodosForUser(ctx, userId, includeCompleted ?? false),
       listPomoForUser(ctx, userId),
     ]);
-    const spentMap = aggregateSpentByTask(sessions);
+    const spent = aggregateSpent(sessions);
     const idSet = taskIds ? new Set<Id<"todos">>(taskIds) : null;
 
     const items = todos
@@ -420,27 +566,57 @@ export const getTaskFocusSummary = internalQuery({
         return true;
       })
       .map((t) => {
-        const spent = spentMap.get(t._id);
-        const spentMinutes = spent?.minutes ?? 0;
-        const remainingMinutes =
-          t.estimateMinutes !== undefined
-            ? Math.max(0, t.estimateMinutes - spentMinutes)
-            : null;
+        const taskSpent = spent.byTask.get(t._id);
+        const progress = computeProjectProgress(t, spent);
+        const subTasks = (t.subTasks ?? []).map((st) => {
+          const stSpent = spent.bySubTask.get(subTaskSpentKey(t._id, st.id));
+          const spentMinutes = stSpent?.minutes ?? 0;
+          const est = st.estimateMinutes ?? null;
+          return {
+            id: st.id,
+            title: st.title,
+            done: st.done,
+            plannedDate: st.plannedDate ?? null,
+            estimateMinutes: est,
+            spentMinutes,
+            remainingMinutes:
+              est !== null ? (st.done ? 0 : Math.max(0, est - spentMinutes)) : null,
+            progressPercent: computeSubTaskProgress(st, spentMinutes),
+            sessionCount: stSpent?.sessionCount ?? 0,
+          };
+        });
         return {
           taskId: t._id,
           title: t.title,
           category: t.category ?? "other",
           completed: t.completed,
           moduleName: t.moduleName,
-          progressPercent: computeTaskProgress(t),
-          estimateMinutes: t.estimateMinutes ?? null,
-          spentMinutes,
-          remainingMinutes,
-          sessionCount: spent?.sessionCount ?? 0,
+          progressPercent: progress.progressPercent,
+          stepPercent: progress.stepPercent,
+          effortPercent: progress.effortPercent,
+          estimateMinutes: progress.estimateMinutes,
+          spentMinutes: progress.spentMinutes,
+          remainingMinutes: progress.remainingMinutes,
+          sessionCount: taskSpent?.sessionCount ?? 0,
+          subTasks,
         };
       });
 
     return { items };
+  },
+});
+
+export const listExams = internalQuery({
+  args: { userId: v.id("users") },
+  handler: async (ctx, { userId }) => {
+    return await listExamsForUser(ctx, userId);
+  },
+});
+
+export const getPlanningSettings = internalQuery({
+  args: { userId: v.id("users") },
+  handler: async (ctx, { userId }) => {
+    return await getPlanningForUser(ctx, userId);
   },
 });
 
@@ -567,6 +743,7 @@ export const createTask = internalMutation({
     estimateMinutes: v.optional(v.number()),
     linkedEventId: v.optional(v.id("timetableEvents")),
     moduleId: v.optional(v.id("modules")),
+    examId: v.optional(v.id("exams")),
     focusDate: v.optional(v.string()),
     snoozedUntil: v.optional(v.string()),
   },
@@ -590,6 +767,7 @@ export const updateTask = internalMutation({
     estimateMinutes: v.optional(v.union(v.number(), v.null())),
     linkedEventId: v.optional(v.union(v.id("timetableEvents"), v.null())),
     moduleId: v.optional(v.union(v.id("modules"), v.null())),
+    examId: v.optional(v.union(v.id("exams"), v.null())),
     focusDate: CLEARABLE_STRING,
     snoozedUntil: CLEARABLE_STRING,
   },
@@ -623,18 +801,76 @@ export const updateSubTasks = internalMutation({
       v.literal("replace"),
       v.literal("add"),
       v.literal("toggle"),
+      v.literal("update"),
+      v.literal("reorder"),
       v.literal("remove"),
     ),
     subTasks: v.optional(v.array(SUBTASK_ITEM)),
     title: v.optional(v.string()),
     subTaskId: v.optional(v.string()),
     done: v.optional(v.boolean()),
+    estimateMinutes: v.optional(v.union(v.number(), v.null())),
+    plannedDate: CLEARABLE_STRING,
+    focusDate: CLEARABLE_STRING,
+    dismissedDate: CLEARABLE_STRING,
+    notes: CLEARABLE_STRING,
+    links: v.optional(v.union(v.array(SUBTASK_LINK_VALIDATOR), v.null())),
+    orderedSubTaskIds: v.optional(v.array(v.string())),
   },
-  handler: async (ctx, { userId, id, action, subTasks, title, subTaskId, done }) => {
+  handler: async (
+    ctx,
+    {
+      userId,
+      id,
+      action,
+      subTasks,
+      title,
+      subTaskId,
+      done,
+      estimateMinutes,
+      plannedDate,
+      focusDate,
+      dismissedDate,
+      notes,
+      links,
+      orderedSubTaskIds,
+    },
+  ) => {
     const todo = await ctx.db.get(id);
     if (!todo || todo.userId !== userId) throw new Error("Task not found");
     const current = todo.subTasks ?? [];
     let next = current;
+
+    if (action === "update") {
+      if (!subTaskId) throw new Error("subTaskId is required for update");
+      await patchSubTaskForUser(ctx, userId, {
+        id,
+        subTaskId,
+        title,
+        done,
+        estimateMinutes,
+        plannedDate,
+        focusDate,
+        dismissedDate,
+        notes,
+        links,
+      });
+      const updatedTodo = await ctx.db.get(id);
+      const updatedSubTasks = updatedTodo?.subTasks ?? [];
+      const sessions = await listPomoForUser(ctx, userId);
+      const progress = computeProjectProgress(
+        { ...(updatedTodo ?? todo), subTasks: updatedSubTasks },
+        aggregateSpent(sessions),
+      );
+      return {
+        subTasks: updatedSubTasks,
+        progressPercent: progress.progressPercent,
+        stepPercent: progress.stepPercent,
+        effortPercent: progress.effortPercent,
+        allStepsDone: progress.allStepsDone,
+        autoCompleted: false,
+      };
+    }
 
     if (action === "replace") {
       if (!subTasks) throw new Error("subTasks array is required for replace");
@@ -643,24 +879,71 @@ export const updateSubTasks = internalMutation({
       const trimmed = title?.trim();
       if (!trimmed) throw new Error("title is required for add");
       const newId = subTaskId?.trim() || `st_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
-      next = [...current, { id: newId, title: trimmed, done: done ?? false }];
+      next = [
+        ...current,
+        {
+          id: newId,
+          title: trimmed,
+          done: done ?? false,
+          estimateMinutes: estimateMinutes ?? undefined,
+          plannedDate: plannedDate ?? undefined,
+          focusDate: focusDate ?? undefined,
+          dismissedDate: dismissedDate ?? undefined,
+          notes: notes ?? undefined,
+          links: links ?? undefined,
+        },
+      ];
     } else if (action === "toggle") {
       if (!subTaskId) throw new Error("subTaskId is required for toggle");
       const exists = current.some((s) => s.id === subTaskId);
       if (!exists) throw new Error("Sub-task not found");
-      next = current.map((s) =>
-        s.id === subTaskId ? { ...s, done: done ?? !s.done } : s,
-      );
+      next = current.map((s) => {
+        if (s.id !== subTaskId) return s;
+        const nextDone = done ?? !s.done;
+        return {
+          ...s,
+          done: nextDone,
+          completedAt: nextDone ? (s.completedAt ?? Date.now()) : undefined,
+        };
+      });
+    } else if (action === "reorder") {
+      if (!orderedSubTaskIds || orderedSubTaskIds.length === 0) {
+        throw new Error("orderedSubTaskIds is required for reorder");
+      }
+      const byId = new Map(current.map((s) => [s.id, s]));
+      const ordered: typeof current = [];
+      const seen = new Set<string>();
+      for (const sid of orderedSubTaskIds) {
+        const st = byId.get(sid);
+        if (st && !seen.has(sid)) {
+          ordered.push(st);
+          seen.add(sid);
+        }
+      }
+      for (const st of current) {
+        if (!seen.has(st.id)) ordered.push(st);
+      }
+      next = ordered;
     } else if (action === "remove") {
       if (!subTaskId) throw new Error("subTaskId is required for remove");
       next = current.filter((s) => s.id !== subTaskId);
     }
 
     await updateSubTasksForUser(ctx, userId, { id, subTasks: next });
+    const updatedTodo = await ctx.db.get(id);
+    const savedSubTasks = updatedTodo?.subTasks ?? next;
+    const sessions = await listPomoForUser(ctx, userId);
+    const progress = computeProjectProgress(
+      { ...(updatedTodo ?? todo), subTasks: savedSubTasks },
+      aggregateSpent(sessions),
+    );
     return {
-      subTasks: next,
-      progressPercent: computeTaskProgress({ ...todo, subTasks: next }),
-      autoCompleted: next.length > 0 && next.every((s) => s.done),
+      subTasks: savedSubTasks,
+      progressPercent: progress.progressPercent,
+      stepPercent: progress.stepPercent,
+      effortPercent: progress.effortPercent,
+      allStepsDone: progress.allStepsDone,
+      autoCompleted: false,
     };
   },
 });
@@ -689,26 +972,68 @@ export const setMyDay = internalMutation({
   args: {
     userId: v.id("users"),
     id: v.id("todos"),
+    subTaskId: v.optional(v.string()),
     focusDate: v.optional(v.union(v.string(), v.null())),
+    dismissDate: v.optional(v.string()),
   },
-  handler: async (ctx, { userId, id, focusDate }) => {
+  handler: async (ctx, { userId, id, subTaskId, focusDate, dismissDate }) => {
     await setFocusForUser(ctx, userId, {
       id,
+      subTaskId,
       focusDate: focusDate ?? undefined,
+      dismissDate,
     });
-    return { id, focusDate: focusDate ?? null };
+    return { id, subTaskId: subTaskId ?? null, focusDate: focusDate ?? null };
   },
 });
 
 export const reorderMyDay = internalMutation({
-  args: { userId: v.id("users"), orderedIds: v.array(v.id("todos")) },
-  handler: async (ctx, { userId, orderedIds }) => {
+  args: {
+    userId: v.id("users"),
+    orderedIds: v.optional(v.array(v.id("todos"))),
+    orderedEntries: v.optional(
+      v.array(
+        v.object({
+          id: v.id("todos"),
+          subTaskId: v.optional(v.string()),
+        }),
+      ),
+    ),
+  },
+  handler: async (ctx, { userId, orderedIds, orderedEntries }) => {
+    const entries: Array<{ id: Id<"todos">; subTaskId?: string }> = orderedEntries
+      ? orderedEntries
+      : (orderedIds ?? []).map((id) => ({ id }));
+    if (entries.length === 0) {
+      throw new Error("Provide orderedEntries or orderedIds");
+    }
     await reorderFocusForUser(
       ctx,
       userId,
-      orderedIds.map((id, i) => ({ id, focusOrder: i })),
+      entries.map((entry, i) => ({
+        id: entry.id,
+        subTaskId: entry.subTaskId,
+        focusOrder: i,
+      })),
     );
-    return { count: orderedIds.length };
+    return { count: entries.length };
+  },
+});
+
+export const carryOverMyDay = internalMutation({
+  args: {
+    userId: v.id("users"),
+    action: v.union(v.literal("move_to_today"), v.literal("dismiss")),
+    today: v.string(),
+    items: v.array(
+      v.object({
+        id: v.id("todos"),
+        subTaskId: v.optional(v.string()),
+      }),
+    ),
+  },
+  handler: async (ctx, { userId, ...args }) => {
+    return await carryOverFocusForUser(ctx, userId, args);
   },
 });
 
@@ -835,10 +1160,30 @@ export const logFocusSession = internalMutation({
     topic: v.string(),
     taskId: v.optional(v.id("todos")),
     taskName: v.optional(v.string()),
+    subTaskId: v.optional(v.string()),
+    subTaskName: v.optional(v.string()),
+    notes: v.optional(v.string()),
   },
   handler: async (ctx, { userId, ...args }) => {
     const id = await addPomoForUser(ctx, userId, args);
     return { id };
+  },
+});
+
+export const updateFocusSession = internalMutation({
+  args: {
+    userId: v.id("users"),
+    id: v.id("pomoSessions"),
+    notes: CLEARABLE_STRING,
+    topic: v.optional(v.string()),
+    taskId: v.optional(v.union(v.id("todos"), v.null())),
+    taskName: CLEARABLE_STRING,
+    subTaskId: CLEARABLE_STRING,
+    subTaskName: CLEARABLE_STRING,
+  },
+  handler: async (ctx, { userId, ...args }) => {
+    await updatePomoForUser(ctx, userId, args);
+    return { updated: true };
   },
 });
 
@@ -855,5 +1200,151 @@ export const clearAllFocusSessions = internalMutation({
   handler: async (ctx, { userId }) => {
     const deleted = await clearAllPomoForUser(ctx, userId);
     return { deleted };
+  },
+});
+
+// ---------------------------------------------------------------------------
+// Mutations — Exams & Planning
+// ---------------------------------------------------------------------------
+
+export const createExam = internalMutation({
+  args: {
+    userId: v.id("users"),
+    title: v.string(),
+    date: v.string(),
+    time: v.optional(v.string()),
+    location: v.optional(v.string()),
+    notes: v.optional(v.string()),
+    moduleId: v.optional(v.id("modules")),
+  },
+  handler: async (ctx, { userId, ...args }) => {
+    const id = await createExamForUser(ctx, userId, args);
+    return { id };
+  },
+});
+
+export const updateExam = internalMutation({
+  args: {
+    userId: v.id("users"),
+    id: v.id("exams"),
+    title: v.optional(v.string()),
+    date: v.optional(v.string()),
+    time: CLEARABLE_STRING,
+    location: CLEARABLE_STRING,
+    notes: CLEARABLE_STRING,
+    moduleId: v.optional(v.union(v.id("modules"), v.null())),
+  },
+  handler: async (ctx, { userId, ...args }) => {
+    await updateExamForUser(ctx, userId, args);
+    return { updated: true };
+  },
+});
+
+export const deleteExam = internalMutation({
+  args: { userId: v.id("users"), id: v.id("exams") },
+  handler: async (ctx, { userId, id }) => {
+    await removeExamForUser(ctx, userId, id);
+    return { deleted: true };
+  },
+});
+
+export const updatePlanningSettings = internalMutation({
+  args: {
+    userId: v.id("users"),
+    defaultDailyBudgetMinutes: v.optional(v.union(v.number(), v.null())),
+    dailyBudgets: v.optional(
+      v.array(v.object({ date: v.string(), minutes: v.number() })),
+    ),
+    blockedRanges: v.optional(
+      v.array(
+        v.object({
+          id: v.string(),
+          startDate: v.string(),
+          endDate: v.string(),
+          label: v.string(),
+        }),
+      ),
+    ),
+    autoFillPlannedToMyDay: v.optional(v.boolean()),
+  },
+  handler: async (ctx, { userId, ...args }) => {
+    return await updatePlanningForUser(ctx, userId, args);
+  },
+});
+
+export const rescheduleSubtasks = internalMutation({
+  args: {
+    userId: v.id("users"),
+    today: v.string(),
+    startDate: v.optional(v.string()),
+    taskId: v.optional(v.id("todos")),
+    scope: v.optional(v.union(v.literal("behind_only"), v.literal("all_incomplete"))),
+    deadlineDate: v.optional(v.string()),
+    dailyBudgetMinutes: v.optional(v.number()),
+    dryRun: v.optional(v.boolean()),
+  },
+  handler: async (ctx, args) => {
+    if (!isYmd(args.today)) throw new Error("Invalid today date (expected YYYY-MM-DD)");
+    if (args.startDate && !isYmd(args.startDate)) {
+      throw new Error("Invalid startDate (expected YYYY-MM-DD)");
+    }
+    if (args.deadlineDate && !isYmd(args.deadlineDate)) {
+      throw new Error("Invalid deadlineDate (expected YYYY-MM-DD)");
+    }
+
+    const [todos, sessions, exams, planning] = await Promise.all([
+      listTodosForUser(ctx, args.userId, false),
+      listPomoForUser(ctx, args.userId),
+      listExamsForUser(ctx, args.userId),
+      getPlanningForUser(ctx, args.userId),
+    ]);
+
+    let deadlineDate = args.deadlineDate;
+    if (!deadlineDate && args.taskId) {
+      const target = todos.find((t) => t._id === args.taskId);
+      if (target?.examId) {
+        deadlineDate = exams.find((e) => e._id === target.examId)?.date;
+      }
+      if (!deadlineDate && target?.dueDate) {
+        deadlineDate = target.dueDate;
+      }
+    }
+
+    const plan = planReschedule({
+      todos,
+      spent: aggregateSpent(sessions),
+      today: args.today,
+      startDate: args.startDate,
+      taskId: args.taskId,
+      scope: args.scope,
+      deadlineDate,
+      dailyBudgetMinutes: args.dailyBudgetMinutes,
+      planning: {
+        ...planning,
+        defaultDailyBudgetMinutes: planning.defaultDailyBudgetMinutes ?? undefined,
+      },
+    });
+
+    const dryRun = args.dryRun ?? true;
+    let applied = 0;
+    if (!dryRun && plan.moves.length > 0) {
+      const res = await applyRescheduleForUser(
+        ctx,
+        args.userId,
+        plan.moves.map((m) => ({
+          id: m.id as Id<"todos">,
+          subTaskId: m.subTaskId,
+          plannedDate: m.toDate,
+        })),
+      );
+      applied = res.applied;
+    }
+
+    return {
+      dryRun,
+      applied,
+      deadlineDate: deadlineDate ?? null,
+      ...plan,
+    };
   },
 });

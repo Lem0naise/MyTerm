@@ -3,7 +3,17 @@ import {
   createMemoryStorage,
   PersistentStore,
 } from "../src/data/guestStore";
-import { applyGuestReorder, applyTodoPatch } from "../src/data/guestTodos";
+import {
+  applyCarryOverFocus,
+  applyGuestReorder,
+  applyReorderFocus,
+  applyRescheduleMoves,
+  applySetFocus,
+  applySubTaskPatch,
+  applyTodoPatch,
+  applyUpdateSubTasks,
+} from "../src/data/guestTodos";
+import { applySessionPatch } from "../src/data/guestPomo";
 import type { Todo } from "../src/lib/types";
 
 const baseTodo: Todo = {
@@ -118,5 +128,169 @@ describe("guest manual reorder", () => {
       ],
     );
     expect(next.map((item) => item._id)).toEqual(["c", "a", "b"]);
+  });
+});
+
+describe("guest sub-task and planning operations", () => {
+  it("does not auto-complete parent todo when all sub-tasks are done", () => {
+    const next = applyUpdateSubTasks(
+      baseTodo,
+      [{ id: "a", title: "Intro", done: true }],
+      1234,
+    );
+    expect(next.completed).toBe(false);
+    expect(next.completedAt).toBeUndefined();
+    expect(next.subTasks?.[0]).toMatchObject({ done: true, completedAt: 1234 });
+  });
+
+  it("clears exam metadata when examId is set to null", () => {
+    const withExam: Todo = {
+      ...baseTodo,
+      examId: "ex1",
+      examTitle: "Midterm",
+      examDate: "2026-04-01",
+    };
+    const next = applyTodoPatch(withExam, { examId: null });
+    expect(next.examId).toBeUndefined();
+    expect(next.examTitle).toBeUndefined();
+    expect(next.examDate).toBeUndefined();
+  });
+
+  it("patches sub-task fields including links, notes, estimate and dates", () => {
+    const patched = applySubTaskPatch(
+      { id: "a", title: "Intro", done: false, dismissedDate: "2026-03-12" },
+      {
+        title: "  Outline  ",
+        done: true,
+        estimateMinutes: 45.4,
+        plannedDate: "2026-03-12",
+        notes: "  read ch 1  ",
+        links: [
+          { label: " Slides ", url: " https://example.com " },
+          { label: "Empty", url: "   " },
+        ],
+      },
+      999,
+    );
+    expect(patched).toEqual({
+      id: "a",
+      title: "Outline",
+      done: true,
+      completedAt: 999,
+      estimateMinutes: 45,
+      plannedDate: "2026-03-12",
+      notes: "read ch 1",
+      links: [{ label: "Slides", url: "https://example.com" }],
+    });
+  });
+
+  it("sets and dismisses My Day focus on a specific sub-task", () => {
+    const focused = applySetFocus(
+      baseTodo,
+      "2026-03-13",
+      { subTaskId: "a" },
+      500,
+    );
+    expect(focused.subTasks?.[0]).toMatchObject({
+      focusDate: "2026-03-13",
+      focusOrder: 500,
+    });
+    const dismissed = applySetFocus(
+      focused,
+      undefined,
+      { subTaskId: "a", dismissDate: "2026-03-13" },
+      600,
+    );
+    expect(dismissed.subTasks?.[0].focusDate).toBeUndefined();
+    expect(dismissed.subTasks?.[0].focusOrder).toBeUndefined();
+    expect(dismissed.subTasks?.[0].dismissedDate).toBe("2026-03-13");
+  });
+
+  it("reorders focus across tasks and sub-tasks", () => {
+    const second: Todo = {
+      ...baseTodo,
+      _id: "t2",
+      title: "Lab",
+      subTasks: [{ id: "s1", title: "Step 1", done: false, focusDate: "2026-03-12" }],
+    };
+    const next = applyReorderFocus(
+      [baseTodo, second],
+      [
+        { id: "t1", focusOrder: 20 },
+        { id: "t2", subTaskId: "s1", focusOrder: 10 },
+      ],
+    );
+    expect(next[0].focusOrder).toBe(20);
+    expect(next[1].subTasks?.[0].focusOrder).toBe(10);
+  });
+
+  it("moves or dismisses carried-over focus items and applies reschedule moves", () => {
+    const carried: Todo = {
+      ...baseTodo,
+      focusDate: "2026-03-10",
+      subTasks: [
+        {
+          id: "a",
+          title: "Intro",
+          done: false,
+          focusDate: "2026-03-10",
+          dismissedDate: "2026-03-12",
+        },
+      ],
+    };
+    const moved = applyCarryOverFocus(
+      [carried],
+      "move_to_today",
+      "2026-03-12",
+      [{ id: "t1", subTaskId: "a" }],
+      100,
+    );
+    expect(moved[0].subTasks?.[0]).toMatchObject({
+      focusDate: "2026-03-12",
+      focusOrder: 100,
+    });
+    expect(moved[0].subTasks?.[0].dismissedDate).toBeUndefined();
+
+    const rescheduled = applyRescheduleMoves(moved, [
+      { id: "t1", subTaskId: "a", plannedDate: "2026-03-15" },
+    ]);
+    expect(rescheduled[0].subTasks?.[0].plannedDate).toBe("2026-03-15");
+
+    const dismissed = applyCarryOverFocus(
+      rescheduled,
+      "dismiss",
+      "2026-03-12",
+      [{ id: "t1", subTaskId: "a" }],
+    );
+    expect(dismissed[0].subTasks?.[0].focusDate).toBeUndefined();
+  });
+
+  it("patches guest pomo session notes and clears subTask when switching tasks", () => {
+    const patched = applySessionPatch(
+      {
+        _id: "s1",
+        date: "2026-03-12",
+        time: "10:00",
+        minutes: 25,
+        topic: "Comp",
+        taskId: "t1",
+        taskName: "Essay",
+        subTaskId: "a",
+        subTaskName: "Intro",
+      },
+      { notes: "  finished outline  ", taskId: "t2", taskName: "Lab" },
+    );
+    expect(patched).toMatchObject({
+      notes: "finished outline",
+      taskId: "t2",
+      taskName: "Lab",
+    });
+    expect(patched.subTaskId).toBeUndefined();
+    expect(patched.subTaskName).toBeUndefined();
+
+    const cleared = applySessionPatch(patched, { notes: null, taskId: null });
+    expect(cleared.notes).toBeUndefined();
+    expect(cleared.taskId).toBeUndefined();
+    expect(cleared.taskName).toBeUndefined();
   });
 });

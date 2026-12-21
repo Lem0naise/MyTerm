@@ -1,5 +1,6 @@
 import { isYmdLocal } from "./date";
 import { DEFAULT_SETTINGS, normalizeSettings, type PomoSettings } from "./pomo";
+import type { BlockedRange } from "./types";
 
 export const DEFAULT_CATCHUP_LOOKBACK_DAYS = 14;
 export const MAX_DAILY_GOALS = 400;
@@ -12,6 +13,9 @@ export interface Preferences {
   catchupLookbackDays: number;
   /** Focus goal in minutes, keyed by local calendar date (YYYY-MM-DD). */
   dailyGoals: Record<string, number>;
+  defaultDailyBudgetMinutes?: number;
+  blockedRanges: BlockedRange[];
+  autoFillPlannedToMyDay: boolean;
 }
 
 export const DEFAULT_PREFERENCES: Preferences = {
@@ -20,6 +24,9 @@ export const DEFAULT_PREFERENCES: Preferences = {
   autoCatchup: true,
   catchupLookbackDays: DEFAULT_CATCHUP_LOOKBACK_DAYS,
   dailyGoals: {},
+  defaultDailyBudgetMinutes: undefined,
+  blockedRanges: [],
+  autoFillPlannedToMyDay: true,
 };
 
 export function clampLookback(value: number): number {
@@ -74,6 +81,36 @@ export function withDailyGoal(
   };
 }
 
+export function normalizeBlockedRanges(value: unknown): BlockedRange[] {
+  if (!Array.isArray(value)) return [];
+  const out: BlockedRange[] = [];
+  for (const item of value) {
+    if (!item || typeof item !== "object") continue;
+    const raw = item as Record<string, unknown>;
+    if (
+      typeof raw.id !== "string" ||
+      !raw.id.trim() ||
+      typeof raw.startDate !== "string" ||
+      typeof raw.endDate !== "string" ||
+      !isYmdLocal(raw.startDate) ||
+      !isYmdLocal(raw.endDate) ||
+      raw.startDate > raw.endDate
+    ) {
+      continue;
+    }
+    const label = typeof raw.label === "string" && raw.label.trim() ? raw.label.trim() : "Blocked";
+    out.push({
+      id: raw.id.trim(),
+      startDate: raw.startDate,
+      endDate: raw.endDate,
+      label,
+    });
+  }
+  return out.sort(
+    (a, b) => a.startDate.localeCompare(b.startDate) || a.endDate.localeCompare(b.endDate),
+  );
+}
+
 /**
  * Normalizes persisted preferences and folds in legacy per-key values
  * (`unitrack:pomo:settings`, `unitrack:pomo:splashSound`) on first load.
@@ -95,6 +132,14 @@ export function normalizePreferences(
         ? legacy.splashSound
         : DEFAULT_PREFERENCES.splashSound;
 
+  const rawDefaultBudget = raw.defaultDailyBudgetMinutes;
+  const defaultDailyBudgetMinutes =
+    typeof rawDefaultBudget === "number" &&
+    Number.isFinite(rawDefaultBudget) &&
+    rawDefaultBudget >= 0
+      ? Math.min(MAX_DAILY_GOAL_MINUTES, Math.round(rawDefaultBudget))
+      : undefined;
+
   return {
     pomo: normalizeSettings(pomoSource),
     splashSound: splashSource,
@@ -108,5 +153,11 @@ export function normalizePreferences(
         : DEFAULT_PREFERENCES.catchupLookbackDays,
     ),
     dailyGoals: normalizeDailyGoals(raw.dailyGoals),
+    defaultDailyBudgetMinutes,
+    blockedRanges: normalizeBlockedRanges(raw.blockedRanges),
+    autoFillPlannedToMyDay:
+      typeof raw.autoFillPlannedToMyDay === "boolean"
+        ? raw.autoFillPlannedToMyDay
+        : DEFAULT_PREFERENCES.autoFillPlannedToMyDay,
   };
 }

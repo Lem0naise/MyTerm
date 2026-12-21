@@ -21,7 +21,7 @@ export function registerBriefingTools(server: McpServer, bridge: ConvexBridge) {
     "get_daily_briefing",
     {
       description:
-        "Get a complete daily briefing for a local date (YYYY-MM-DD): today's timetable with attendance/catch-up statuses, My Day tasks, overdue & due-today tasks, active projects with progress %, and today's focus minutes & streak.",
+        "Get a complete daily briefing for a local date (YYYY-MM-DD): today's timetable with attendance/catch-up statuses, My Day entries (including auto-filled planned sub-tasks), carry-over items, behind-schedule summary, upcoming exam countdowns, daily budget/blocked-day status, overdue & due-today tasks, active projects with effort-weighted progress %, and today's focus minutes & streak.",
       inputSchema: z.object({
         date: YMD.describe("User's local calendar date (YYYY-MM-DD)"),
       }),

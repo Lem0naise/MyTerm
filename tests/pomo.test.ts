@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { formatClock } from "../src/lib/duration";
 import { PomoTimer } from "../src/components/pomo/PomoTimer";
 import {
+  aggregateTaskSpent,
   getCurrentStreak,
   getDailyTotals,
   getRangeLabel,
@@ -279,5 +280,93 @@ describe("formatClock and PomoTimer", () => {
       "Work 1:A",
       "Work 2:B",
     ]);
+  });
+
+  it("syncs taskId, subTaskId and subTaskName onto timer when advancing phases", () => {
+    const timer = new PomoTimer();
+    timer.initCycleWithBlocks([
+      {
+        id: 1,
+        type: "work",
+        duration: 25,
+        taskId: "t1",
+        taskTopic: "Comp",
+        taskName: "Essay",
+        subTaskId: "s1",
+        subTaskName: "Draft",
+      },
+      { id: 2, type: "short-break", duration: 5 },
+      {
+        id: 3,
+        type: "work",
+        duration: 25,
+        taskId: "t1",
+        taskTopic: "Comp",
+        taskName: "Essay",
+        subTaskId: "s2",
+        subTaskName: "Edit",
+      },
+    ]);
+
+    expect(timer.taskId).toBe("t1");
+    expect(timer.subTaskId).toBe("s1");
+    expect(timer.subTaskName).toBe("Draft");
+
+    timer.advancePhase();
+    expect(timer.taskId).toBeUndefined();
+    expect(timer.subTaskId).toBeUndefined();
+
+    timer.advancePhase();
+    expect(timer.taskId).toBe("t1");
+    expect(timer.subTaskId).toBe("s2");
+    expect(timer.subTaskName).toBe("Edit");
+  });
+
+  it("aggregates task and per-subtask spent minutes and sessions", () => {
+    const spent = aggregateTaskSpent(
+      [{ _id: "t1" }],
+      [
+        session({
+          _id: "s1",
+          date: TODAY,
+          time: "09:00",
+          minutes: 25,
+          taskId: "t1",
+          subTaskId: "a",
+          subTaskName: "Draft",
+        }),
+        session({
+          _id: "s2",
+          date: TODAY,
+          time: "10:00",
+          minutes: 30,
+          taskId: "t1",
+          subTaskId: "a",
+          subTaskName: "Draft",
+        }),
+        session({
+          _id: "s3",
+          date: TODAY,
+          time: "11:00",
+          minutes: 15,
+          taskId: "t1",
+        }),
+        session({
+          _id: "s4",
+          date: TODAY,
+          time: "11:30",
+          minutes: 5,
+          topic: "Break",
+          taskId: "t1",
+          subTaskId: "a",
+        }),
+      ],
+    );
+    const task = spent.get("t1");
+    expect(task?.minutes).toBe(70);
+    expect(task?.sessions.map((s) => s._id)).toEqual(["s3", "s2", "s1"]);
+    const subA = task?.bySubTask.get("a");
+    expect(subA?.minutes).toBe(55);
+    expect(subA?.sessions.map((s) => s._id)).toEqual(["s2", "s1"]);
   });
 });

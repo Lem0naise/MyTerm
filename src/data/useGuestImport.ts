@@ -126,16 +126,22 @@ export function useGuestImport() {
       for (let start = 0; start < guestSessions.length; start += SESSION_CHUNK) {
         const chunk = guestSessions.slice(start, start + SESSION_CHUNK);
         const result = await importSessions({
-          items: chunk.map((session) => ({
-            date: session.date,
-            time: session.time,
-            minutes: session.minutes,
-            topic: session.topic,
-            taskId: session.taskId
+          items: chunk.map((session) => {
+            const taskId = session.taskId
               ? accountIdByGuestId.get(session.taskId)
-              : undefined,
-            taskName: session.taskName,
-          })),
+              : undefined;
+            return {
+              date: session.date,
+              time: session.time,
+              minutes: session.minutes,
+              topic: session.topic,
+              taskId,
+              taskName: session.taskName,
+              subTaskId: taskId ? session.subTaskId : undefined,
+              subTaskName: session.subTaskName,
+              notes: session.notes,
+            };
+          }),
         });
         importedSessions += result.imported;
       }

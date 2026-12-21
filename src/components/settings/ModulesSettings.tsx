@@ -5,11 +5,13 @@ import type { Id } from "../../../convex/_generated/dataModel";
 import { DEFAULT_COLORS } from "../../lib/tasks";
 import { moduleColor } from "../../lib/moduleColors";
 import type { Module } from "../../lib/types";
+import { useExams } from "../../data/useExams";
 import { useToast, errorMessage } from "../../data/toastContext";
 import { useConfirm } from "../ui/confirmContext";
 import { Button } from "../ui/Button";
 import { Card, SectionTitle } from "../ui/Feedback";
 import { Field, Select, TextArea, TextInput } from "../ui/Field";
+import { ExamForm, ExamRow, ExamsCard } from "./ExamManager";
 
 type SettingsEvent = {
   _id: string;
@@ -40,6 +42,7 @@ export function ModulesSettings() {
   const removeModule = useMutation(api.modules.remove);
   const assignEvent = useMutation(api.modules.assignEvent);
   const autoAssignAll = useMutation(api.modules.autoAssignAll);
+  const { exams, actions: examActions } = useExams();
   const { push } = useToast();
   const confirm = useConfirm();
 
@@ -50,6 +53,11 @@ export function ModulesSettings() {
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [autoAssigning, setAutoAssigning] = useState(false);
+  const [addingExamForModuleId, setAddingExamForModuleId] = useState<string | null>(
+    null,
+  );
+
+  const standaloneExams = exams.filter((exam) => !exam.moduleId);
 
   const reset = () => {
     setName("");
@@ -204,39 +212,99 @@ export function ModulesSettings() {
             No modules yet. Add modules to group events and tasks.
           </p>
         ) : (
-          <div className="space-y-1.5">
+          <div className="space-y-2">
             {modules.map((module) => {
               const accent = moduleColor(module.name, module.color);
+              const moduleExams = exams
+                .filter((exam) => exam.moduleId === module._id)
+                .sort(
+                  (a, b) =>
+                    a.date.localeCompare(b.date) ||
+                    a.title.localeCompare(b.title),
+                );
+              const isAddingExam = addingExamForModuleId === module._id;
               return (
                 <div
                   key={module._id}
-                  className="flex items-center gap-2 rounded-lg border border-cream-200 bg-cream-50 px-3 py-2"
+                  className="rounded-lg border border-cream-200 bg-cream-50 px-3 py-2"
                   style={{ borderLeft: `3px solid ${accent}` }}
                 >
-                  <div className="min-w-0 flex-1">
-                    <p className="truncate text-sm font-bold text-stone-700">
-                      {module.name}
-                    </p>
-                    <p className="truncate text-xs text-stone-400">
-                      {module.patterns.join(", ")}
-                    </p>
+                  <div className="flex items-center gap-2">
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate text-sm font-bold text-stone-700">
+                        {module.name}
+                      </p>
+                      <p className="truncate text-xs text-stone-400">
+                        {module.patterns.join(", ")}
+                      </p>
+                    </div>
+                    <Button
+                      variant={isAddingExam ? "ghost" : "secondary"}
+                      size="sm"
+                      onClick={() =>
+                        setAddingExamForModuleId((prev) =>
+                          prev === module._id ? null : module._id,
+                        )
+                      }
+                    >
+                      {isAddingExam ? "Close" : "+ Exam"}
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => startEdit(module)}
+                    >
+                      Edit
+                    </Button>
+                    <Button
+                      variant="danger"
+                      size="sm"
+                      onClick={() => void deleteModule(module)}
+                    >
+                      Delete
+                    </Button>
                   </div>
-                  <Button variant="ghost" size="sm" onClick={() => startEdit(module)}>
-                    Edit
-                  </Button>
-                  <Button
-                    variant="danger"
-                    size="sm"
-                    onClick={() => void deleteModule(module)}
-                  >
-                    Delete
-                  </Button>
+
+                  {(moduleExams.length > 0 || isAddingExam) && (
+                    <div className="mt-2 space-y-1.5 border-t border-cream-200 pt-2">
+                      {moduleExams.map((exam) => (
+                        <ExamRow
+                          key={exam._id}
+                          exam={exam}
+                          onUpdate={examActions.update}
+                          onRemove={examActions.remove}
+                        />
+                      ))}
+                      {isAddingExam && (
+                        <ExamForm
+                          defaultModuleId={module._id}
+                          placeholderTitle={`${module.name} Exam`}
+                          onSubmit={async (input) =>
+                            Boolean(await examActions.create(input))
+                          }
+                          onCancel={() => setAddingExamForModuleId(null)}
+                        />
+                      )}
+                    </div>
+                  )}
                 </div>
               );
             })}
           </div>
         )}
       </Card>
+
+      <ExamsCard
+        title="Other exams"
+        emptyMessage="No standalone exams yet. Add exams not tied to a module here."
+        addButtonLabel="+ Add standalone exam"
+        exams={standaloneExams}
+        modules={modules ?? []}
+        showModuleSelect
+        onCreate={examActions.create}
+        onUpdate={examActions.update}
+        onRemove={examActions.remove}
+      />
 
       <Card>
         <SectionTitle

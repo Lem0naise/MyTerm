@@ -3,6 +3,8 @@ import type {
   BulkTodoEdit,
   Category,
   SubTask,
+  SubTaskLink,
+  SubTaskPatch,
   Todo,
   TodoInput,
   TodoPatch,
@@ -70,6 +72,13 @@ export function applyTodoPatch(todo: Todo, patch: TodoPatch): Todo {
     next.linkedEventId = patch.linkedEventId ?? undefined;
   }
   if (patch.moduleId !== undefined) next.moduleId = patch.moduleId ?? undefined;
+  if (patch.examId !== undefined) {
+    next.examId = patch.examId ?? undefined;
+    if (patch.examId === null) {
+      next.examTitle = undefined;
+      next.examDate = undefined;
+    }
+  }
   if (patch.focusDate !== undefined) {
     next.focusDate = patch.focusDate ?? undefined;
     if (patch.focusDate === null) next.focusOrder = undefined;
@@ -117,6 +126,254 @@ export function applyGuestReorder(
     .map(({ todo }) => todo);
 }
 
+function sanitizeLinks(
+  links: SubTaskLink[] | undefined,
+): SubTaskLink[] | undefined {
+  if (!links) return undefined;
+  const cleaned: SubTaskLink[] = [];
+  for (const link of links) {
+    const url = link.url.trim();
+    if (!url) continue;
+    const label = link.label?.trim();
+    cleaned.push(label ? { label, url } : { url });
+  }
+  return cleaned.length > 0 ? cleaned : undefined;
+}
+
+/** Pure sub-task patch application, shared by the hook and tests. */
+export function applySubTaskPatch(
+  existing: SubTask,
+  patch: SubTaskPatch,
+  now = Date.now(),
+): SubTask {
+  const updated: SubTask = { ...existing };
+
+  if (patch.title !== undefined) {
+    const title = patch.title.trim();
+    if (title) updated.title = title;
+  }
+  if (patch.done !== undefined) {
+    updated.done = patch.done;
+    updated.completedAt = patch.done
+      ? (existing.completedAt ?? now)
+      : undefined;
+  }
+  if (patch.estimateMinutes !== undefined) {
+    updated.estimateMinutes = normalizeEstimateMinutes(patch.estimateMinutes);
+  }
+  if (patch.plannedDate !== undefined) {
+    const planned = patch.plannedDate?.trim() || undefined;
+    updated.plannedDate = planned;
+    if (planned && updated.dismissedDate === planned) {
+      updated.dismissedDate = undefined;
+    }
+  }
+  if (patch.focusDate !== undefined) {
+    const focus = patch.focusDate?.trim() || undefined;
+    updated.focusDate = focus;
+    if (focus) {
+      if (!existing.focusOrder) updated.focusOrder = now;
+      if (updated.dismissedDate === focus) updated.dismissedDate = undefined;
+    } else {
+      updated.focusOrder = undefined;
+    }
+  }
+  if (patch.dismissedDate !== undefined) {
+    updated.dismissedDate = patch.dismissedDate?.trim() || undefined;
+  }
+  if (patch.notes !== undefined) {
+    updated.notes = patch.notes?.trim() || undefined;
+  }
+  if (patch.links !== undefined) {
+    updated.links =
+      patch.links === null ? undefined : sanitizeLinks(patch.links);
+  }
+
+  return updated;
+}
+
+/** Pure My Day focus update for a task or sub-task. */
+export function applySetFocus(
+  todo: Todo,
+  focusDate?: string,
+  options?: { subTaskId?: string; dismissDate?: string },
+  now = Date.now(),
+): Todo {
+  const normalized = focusDate?.trim() || undefined;
+  const normalizedDismiss = options?.dismissDate?.trim() || undefined;
+
+  if (options?.subTaskId) {
+    const current = todo.subTasks ?? [];
+    if (!current.some((s) => s.id === options.subTaskId)) return todo;
+    const subTasks = current.map((s) => {
+      if (s.id !== options.subTaskId) return s;
+      const updated: SubTask = { ...s };
+      if (normalized) {
+        updated.focusDate = normalized;
+        updated.focusOrder = now;
+        if (updated.dismissedDate === normalized) {
+          updated.dismissedDate = undefined;
+        }
+      } else {
+        updated.focusDate = undefined;
+        updated.focusOrder = undefined;
+        if (normalizedDismiss) {
+          updated.dismissedDate = normalizedDismiss;
+        }
+      }
+      return updated;
+    });
+    return { ...todo, subTasks };
+  }
+
+  return {
+    ...todo,
+    focusDate: normalized,
+    focusOrder: normalized ? now : undefined,
+  };
+}
+
+/** Pure My Day reorder across tasks and sub-tasks. */
+export function applyReorderFocus(
+  todos: Todo[],
+  updates: { id: string; subTaskId?: string; focusOrder: number }[],
+): Todo[] {
+  const taskOrders = new Map<string, number>();
+  const subOrders = new Map<string, Map<string, number>>();
+  for (const u of updates) {
+    if (u.subTaskId) {
+      const map = subOrders.get(u.id) ?? new Map<string, number>();
+      map.set(u.subTaskId, Math.round(u.focusOrder));
+      subOrders.set(u.id, map);
+    } else {
+      taskOrders.set(u.id, Math.round(u.focusOrder));
+    }
+  }
+  return todos.map((todo) => {
+    const taskOrder = taskOrders.get(todo._id);
+    const subMap = subOrders.get(todo._id);
+    if (taskOrder === undefined && !subMap) return todo;
+    let next = todo;
+    if (taskOrder !== undefined) next = { ...next, focusOrder: taskOrder };
+    if (subMap && next.subTasks) {
+      next = {
+        ...next,
+        subTasks: next.subTasks.map((s) => {
+          const order = subMap.get(s.id);
+          return order !== undefined ? { ...s, focusOrder: order } : s;
+        }),
+      };
+    }
+    return next;
+  });
+}
+
+/** Pure carry-over action for unfinished My Day tasks/sub-tasks from past dates. */
+export function applyCarryOverFocus(
+  todos: Todo[],
+  action: "move_to_today" | "dismiss",
+  today: string,
+  items: { id: string; subTaskId?: string }[],
+  baseOrder = Date.now(),
+): Todo[] {
+  const taskOrders = new Map<string, number>();
+  const subOrders = new Map<string, Map<string, number>>();
+  for (let i = 0; i < items.length; i++) {
+    const item = items[i];
+    const order = baseOrder + i;
+    if (item.subTaskId) {
+      const map = subOrders.get(item.id) ?? new Map<string, number>();
+      map.set(item.subTaskId, order);
+      subOrders.set(item.id, map);
+    } else {
+      taskOrders.set(item.id, order);
+    }
+  }
+
+  return todos.map((todo) => {
+    const taskOrder = taskOrders.get(todo._id);
+    const subMap = subOrders.get(todo._id);
+    if (taskOrder === undefined && !subMap) return todo;
+    let next = todo;
+    if (taskOrder !== undefined) {
+      next =
+        action === "move_to_today"
+          ? { ...next, focusDate: today, focusOrder: taskOrder }
+          : { ...next, focusDate: undefined, focusOrder: undefined };
+    }
+    if (subMap && next.subTasks) {
+      next = {
+        ...next,
+        subTasks: next.subTasks.map((s) => {
+          const order = subMap.get(s.id);
+          if (order === undefined) return s;
+          if (action === "move_to_today") {
+            return {
+              ...s,
+              focusDate: today,
+              focusOrder: order,
+              dismissedDate:
+                s.dismissedDate === today ? undefined : s.dismissedDate,
+            };
+          }
+          return {
+            ...s,
+            focusDate: undefined,
+            focusOrder: undefined,
+          };
+        }),
+      };
+    }
+    return next;
+  });
+}
+
+/** Pure reschedule application updating sub-task planned dates. */
+export function applyRescheduleMoves(
+  todos: Todo[],
+  moves: { id: string; subTaskId: string; plannedDate: string }[],
+): Todo[] {
+  const byTodo = new Map<string, Map<string, string>>();
+  for (const move of moves) {
+    const map = byTodo.get(move.id) ?? new Map<string, string>();
+    map.set(move.subTaskId, move.plannedDate);
+    byTodo.set(move.id, map);
+  }
+  return todos.map((todo) => {
+    const dateMap = byTodo.get(todo._id);
+    if (!dateMap || !todo.subTasks) return todo;
+    return {
+      ...todo,
+      subTasks: todo.subTasks.map((s) => {
+        const plannedDate = dateMap.get(s.id);
+        if (!plannedDate) return s;
+        return {
+          ...s,
+          plannedDate,
+          dismissedDate:
+            s.dismissedDate === plannedDate ? undefined : s.dismissedDate,
+        };
+      }),
+    };
+  });
+}
+
+/** Pure sub-task list replacement (never auto-completes the parent task). */
+export function applyUpdateSubTasks(
+  todo: Todo,
+  subTasks: SubTask[],
+  now = Date.now(),
+): Todo {
+  const prevById = new Map((todo.subTasks ?? []).map((s) => [s.id, s]));
+  const nextSubTasks = subTasks.map((st) => ({
+    ...st,
+    completedAt: st.done
+      ? (st.completedAt ?? prevById.get(st.id)?.completedAt ?? now)
+      : undefined,
+  }));
+  return { ...todo, subTasks: nextSubTasks };
+}
+
 export function useGuestTodos(active: boolean) {
   const stores = useStoreValue(guestTodoStore);
 
@@ -140,6 +397,7 @@ export function useGuestTodos(active: boolean) {
         estimateMinutes: normalizeEstimateMinutes(input.estimateMinutes),
         linkedEventId: input.linkedEventId,
         moduleId: input.moduleId,
+        examId: input.examId,
         focusDate: input.focusDate,
         snoozedUntil: input.snoozedUntil,
       };
@@ -187,19 +445,31 @@ export function useGuestTodos(active: boolean) {
   );
 
   const updateSubTasks = useCallback((id: string, subTasks: SubTask[]) => {
+    const now = Date.now();
     guestTodoStore.set((prev) =>
-      prev.map((todo) => {
-        if (todo._id !== id) return todo;
-        const allDone = subTasks.length > 0 && subTasks.every((s) => s.done);
-        return {
-          ...todo,
-          subTasks,
-          completed: allDone,
-          completedAt: allDone ? Date.now() : undefined,
-        };
-      }),
+      prev.map((todo) =>
+        todo._id === id ? applyUpdateSubTasks(todo, subTasks, now) : todo,
+      ),
     );
   }, []);
+
+  const patchSubTask = useCallback(
+    (id: string, subTaskId: string, patch: SubTaskPatch) => {
+      const now = Date.now();
+      guestTodoStore.set((prev) =>
+        prev.map((todo) => {
+          if (todo._id !== id || !todo.subTasks) return todo;
+          return {
+            ...todo,
+            subTasks: todo.subTasks.map((s) =>
+              s.id === subTaskId ? applySubTaskPatch(s, patch, now) : s,
+            ),
+          };
+        }),
+      );
+    },
+    [],
+  );
 
   const updateProgress = useCallback((id: string, manualProgress: number) => {
     guestTodoStore.set((prev) =>
@@ -217,28 +487,45 @@ export function useGuestTodos(active: boolean) {
     );
   }, []);
 
-  const setFocus = useCallback((id: string, focusDate?: string) => {
-    guestTodoStore.set((prev) =>
-      prev.map((todo) =>
-        todo._id === id
-          ? {
-              ...todo,
-              focusDate,
-              focusOrder: focusDate ? Date.now() : undefined,
-            }
-          : todo,
-      ),
-    );
-  }, []);
+  const setFocus = useCallback(
+    (
+      id: string,
+      focusDate?: string,
+      options?: { subTaskId?: string; dismissDate?: string },
+    ) => {
+      const now = Date.now();
+      guestTodoStore.set((prev) =>
+        prev.map((todo) =>
+          todo._id === id ? applySetFocus(todo, focusDate, options, now) : todo,
+        ),
+      );
+    },
+    [],
+  );
 
   const reorderFocus = useCallback(
-    (updates: { id: string; focusOrder: number }[]) => {
+    (updates: { id: string; subTaskId?: string; focusOrder: number }[]) => {
+      guestTodoStore.set((prev) => applyReorderFocus(prev, updates));
+    },
+    [],
+  );
+
+  const carryOverFocus = useCallback(
+    (
+      action: "move_to_today" | "dismiss",
+      today: string,
+      items: { id: string; subTaskId?: string }[],
+    ) => {
       guestTodoStore.set((prev) =>
-        prev.map((todo) => {
-          const found = updates.find((update) => update.id === todo._id);
-          return found ? { ...todo, focusOrder: found.focusOrder } : todo;
-        }),
+        applyCarryOverFocus(prev, action, today, items),
       );
+    },
+    [],
+  );
+
+  const applyReschedule = useCallback(
+    (moves: { id: string; subTaskId: string; plannedDate: string }[]) => {
+      guestTodoStore.set((prev) => applyRescheduleMoves(prev, moves));
     },
     [],
   );
@@ -278,9 +565,12 @@ export function useGuestTodos(active: boolean) {
       remove,
       reorder,
       updateSubTasks,
+      patchSubTask,
       updateProgress,
       setFocus,
       reorderFocus,
+      carryOverFocus,
+      applyReschedule,
       snooze,
       bulkUpdate,
       bulkRemove,
@@ -292,9 +582,12 @@ export function useGuestTodos(active: boolean) {
       remove,
       reorder,
       updateSubTasks,
+      patchSubTask,
       updateProgress,
       setFocus,
       reorderFocus,
+      carryOverFocus,
+      applyReschedule,
       snooze,
       bulkUpdate,
       bulkRemove,

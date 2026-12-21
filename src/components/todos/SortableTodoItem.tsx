@@ -1,15 +1,18 @@
 import { useSortable } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
-import { TodoItem } from "./TodoItem";
+import type { AggregatedSpent } from "../../lib/tasks";
 import type { Todo } from "../../lib/types";
+import { TodoItem } from "./TodoItem";
 
 export function SortableTodoItem(
   props: {
     todo: Todo;
+    spent?: AggregatedSpent;
     onOpen: () => void;
     onToggleDone: () => void;
     onEdit?: () => void;
     onDelete?: () => void;
+    dragHandleProps?: Record<string, unknown>;
     isCatchup?: boolean;
     isFocus?: boolean;
     onToggleFocus?: () => void;
@@ -21,7 +24,7 @@ export function SortableTodoItem(
     sortable?: boolean;
   },
 ) {
-  const { sortable = true, ...itemProps } = props;
+  const { sortable = true, dragHandleProps: externalDragHandleProps, ...itemProps } = props;
   const {
     attributes,
     listeners,
@@ -50,9 +53,10 @@ export function SortableTodoItem(
       <TodoItem
         {...itemProps}
         dragHandleProps={
-          sortable && !props.todo.completed && !props.isCatchup && !props.selectable
+          externalDragHandleProps ??
+          (sortable && !props.todo.completed && !props.isCatchup && !props.selectable
             ? { ...attributes, ...listeners }
-            : undefined
+            : undefined)
         }
       />
     </div>

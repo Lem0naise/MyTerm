@@ -58,15 +58,18 @@ export function CyclePalette({
         />
       ) : (
         <div className="space-y-1">
-          {tasks.map((task) => (
-            <DraggableTaskChip
-              key={task._id}
-              task={task}
-              assigned={assignedLabels?.[task._id] ?? []}
-              onTap={() => onTaskTap(task._id)}
-              actionLabel="Add to cycle:"
-            />
-          ))}
+          {tasks.map((task) => {
+            const key = task.key ?? task._id;
+            return (
+              <DraggableTaskChip
+                key={key}
+                task={task}
+                assigned={assignedLabels?.[key] ?? []}
+                onTap={() => onTaskTap(key)}
+                actionLabel="Add to cycle:"
+              />
+            );
+          })}
         </div>
       )}
 

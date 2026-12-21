@@ -58,7 +58,7 @@ export function registerTaskTools(server: McpServer, bridge: ConvexBridge) {
     "create_task",
     {
       description:
-        "Create a new task or project. Module is auto-matched from title if moduleId is omitted. Use category='project' for multi-step work with subTasks or manualProgress.",
+        "Create a new task or project. Module is auto-matched from title if moduleId is omitted. Use category='project' for multi-step work with subTasks (which can carry estimateMinutes, plannedDate, notes, links) or manualProgress, and optional examId to link to an exam.",
       inputSchema: z.object({
         title: z.string().min(1),
         description: z.string().optional(),
@@ -70,6 +70,7 @@ export function registerTaskTools(server: McpServer, bridge: ConvexBridge) {
         estimateMinutes: z.number().int().positive().optional(),
         linkedEventId: z.string().optional(),
         moduleId: z.string().optional(),
+        examId: z.string().optional(),
         focusDate: YMD.optional().describe("Add directly to My Day for this date"),
         snoozedUntil: YMD.optional(),
       }),
@@ -83,7 +84,7 @@ export function registerTaskTools(server: McpServer, bridge: ConvexBridge) {
     "update_task",
     {
       description:
-        "Update fields on an existing task or project. Pass null to clear optional fields (description, dueDate, category, estimateMinutes, linkedEventId, moduleId, focusDate, snoozedUntil).",
+        "Update fields on an existing task or project. Pass null to clear optional fields (description, dueDate, category, estimateMinutes, linkedEventId, moduleId, examId, focusDate, snoozedUntil).",
       inputSchema: z.object({
         id: z.string().min(1),
         title: z.string().min(1).optional(),
@@ -96,6 +97,7 @@ export function registerTaskTools(server: McpServer, bridge: ConvexBridge) {
         estimateMinutes: z.number().int().positive().nullable().optional(),
         linkedEventId: z.string().nullable().optional(),
         moduleId: z.string().nullable().optional(),
+        examId: z.string().nullable().optional(),
         focusDate: YMD.nullable().optional(),
         snoozedUntil: YMD.nullable().optional(),
       }),
@@ -138,13 +140,23 @@ export function registerTaskTools(server: McpServer, bridge: ConvexBridge) {
     "update_subtasks",
     {
       description:
-        "Manage sub-tasks on a task/project: action='add' (title), 'toggle' (subTaskId, optional done), 'remove' (subTaskId), or 'replace' (full subTasks array). Auto-completes the parent task when all sub-tasks are done.",
+        "Manage sub-tasks on a task/project: action='add' (title + optional metadata), 'update' (patch one sub-task's title/done/estimateMinutes/plannedDate/focusDate/dismissedDate/notes/links), 'toggle' (subTaskId, optional done), 'reorder' (orderedSubTaskIds), 'remove' (subTaskId), or 'replace' (full subTasks array). Does NOT auto-complete the parent task when all sub-tasks are done.",
       inputSchema: z.object({
         id: z.string().min(1),
-        action: z.enum(["add", "toggle", "remove", "replace"]),
+        action: z.enum(["add", "update", "toggle", "reorder", "remove", "replace"]),
         title: z.string().min(1).optional(),
         subTaskId: z.string().min(1).optional(),
         done: z.boolean().optional(),
+        estimateMinutes: z.number().int().positive().nullable().optional(),
+        plannedDate: YMD.nullable().optional(),
+        focusDate: YMD.nullable().optional(),
+        dismissedDate: YMD.nullable().optional(),
+        notes: z.string().nullable().optional(),
+        links: z
+          .array(z.object({ label: z.string().optional(), url: z.string().min(1) }))
+          .nullable()
+          .optional(),
+        orderedSubTaskIds: z.array(z.string().min(1)).optional(),
         subTasks: z.array(SUBTASK).optional(),
       }),
       annotations: WRITE_IDEMPOTENT,
@@ -186,14 +198,16 @@ export function registerTaskTools(server: McpServer, bridge: ConvexBridge) {
     "set_my_day",
     {
       description:
-        "Add a task to 'My Day' for a specific local date (YYYY-MM-DD), or pass focusDate=null to remove it from My Day.",
+        "Add a task or specific sub-task to 'My Day' for a local date (YYYY-MM-DD), or pass focusDate=null to remove it from My Day. When dismissing an auto-filled planned sub-task for today, pass dismissDate so it stays hidden without clearing plannedDate.",
       inputSchema: z.object({
         id: z.string().min(1),
+        subTaskId: z.string().min(1).optional(),
         focusDate: YMD.nullable(),
+        dismissDate: YMD.optional(),
       }),
       annotations: WRITE_IDEMPOTENT,
     },
-    (args) => bridge.call("setMyDay", args),
+    (args) => bridge.call("setMyDay", compact(args)),
   );
 
   registerJsonTool(
@@ -201,13 +215,22 @@ export function registerTaskTools(server: McpServer, bridge: ConvexBridge) {
     "reorder_my_day",
     {
       description:
-        "Set the display order of tasks within My Day by providing task IDs in desired order.",
+        "Set the display order of tasks and sub-tasks within My Day using orderedEntries ([{id, subTaskId?}]) or legacy orderedIds.",
       inputSchema: z.object({
-        orderedIds: z.array(z.string().min(1)).min(1),
+        orderedIds: z.array(z.string().min(1)).min(1).optional(),
+        orderedEntries: z
+          .array(
+            z.object({
+              id: z.string().min(1),
+              subTaskId: z.string().min(1).optional(),
+            }),
+          )
+          .min(1)
+          .optional(),
       }),
       annotations: WRITE_IDEMPOTENT,
     },
-    (args) => bridge.call("reorderMyDay", args),
+    (args) => bridge.call("reorderMyDay", compact(args)),
   );
 
   registerJsonTool(

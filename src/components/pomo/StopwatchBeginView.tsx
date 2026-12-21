@@ -13,16 +13,28 @@ export function StopwatchBeginView({
   myDayTasks: MyDayTask[];
   myDayLoading: boolean;
   onGoToTodos?: () => void;
-  onStart: (topic: string, taskName: string, taskId?: string) => void;
+  onStart: (
+    topic: string,
+    taskName: string,
+    taskId?: string,
+    subTaskId?: string,
+    subTaskName?: string,
+  ) => void;
   onCancel: () => void;
 }) {
   const [selectedTask, setSelectedTask] = useState("");
   const [customTopic, setCustomTopic] = useState("");
-  const selected = myDayTasks.find((t) => t._id === selectedTask);
+  const selected = myDayTasks.find((t) => (t.key ?? t._id) === selectedTask);
 
   const handleStart = () => {
     if (selected) {
-      onStart(selected.moduleName || selected.title, selected.title, selected._id);
+      onStart(
+        selected.moduleName || selected.title,
+        selected.title,
+        selected._id,
+        selected.subTaskId,
+        selected.subTaskName,
+      );
       return;
     }
     const label = customTopic.trim() || "Focus";

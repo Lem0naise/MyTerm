@@ -16,19 +16,29 @@ import {
   verticalListSortingStrategy,
 } from "@dnd-kit/sortable";
 import {
-  effectiveCategory,
   groupByCategory,
   groupByDate,
   groupByModule,
+  type AggregatedSpent,
   type GroupBy,
+  type MyDayEntry,
 } from "../../lib/tasks";
 import { moduleColor } from "../../lib/moduleColors";
 import type { Module, Todo } from "../../lib/types";
+import type { StartableTask } from "../pomo/startForTask";
 import { groupKey, useGroupCollapse } from "../../hooks/useGroupCollapse";
 import { SunIcon } from "../icons";
 import { CollapsibleGroup } from "./GroupSection";
+import { DailyCapacityBar } from "./DailyCapacityBar";
+import { CarryOverTray, MyDayGroupedEntries } from "./MyDayList";
 
-export type RowOptions = { isCatchup?: boolean; sortable?: boolean };
+const EMPTY_SPENT: AggregatedSpent = { byTask: new Map(), bySubTask: new Map() };
+
+export type RowOptions = {
+  isCatchup?: boolean;
+  sortable?: boolean;
+  dragHandleProps?: Record<string, unknown>;
+};
 export type RowRenderer = (todo: Todo, options?: RowOptions) => ReactNode;
 
 function useTodoSensors() {
@@ -46,30 +56,45 @@ function reorderUpdates(items: Todo[]) {
 }
 
 export function MyDaySection({
-  items,
+  entries,
+  carryOver,
+  spent,
   today,
+  classMinutesToday,
   renderRow,
   onReorder,
   onClear,
+  onOpenTask,
+  onToggleTaskDone,
+  onToggleSubTaskDone,
+  onRemoveFromMyDay,
+  onStartPomo,
+  onCarryOverMoveAll,
+  onCarryOverDismissAll,
+  onCarryOverMoveItem,
+  onCarryOverDismissItem,
 }: {
-  items: Todo[];
+  entries: MyDayEntry<Todo>[];
+  carryOver: MyDayEntry<Todo>[];
+  spent?: AggregatedSpent;
   today: string;
+  classMinutesToday?: number;
   renderRow: RowRenderer;
-  onReorder: (updates: { id: string; focusOrder: number }[]) => void;
+  onReorder: (
+    updates: { id: string; subTaskId?: string; focusOrder: number }[],
+  ) => void;
   onClear: () => void;
+  onOpenTask: (todo: Todo) => void;
+  onToggleTaskDone: (todo: Todo) => void;
+  onToggleSubTaskDone: (todo: Todo, subTaskId: string, done: boolean) => void;
+  onRemoveFromMyDay: (entry: MyDayEntry<Todo>) => void;
+  onStartPomo?: (task: StartableTask) => void;
+  onCarryOverMoveAll: () => void;
+  onCarryOverDismissAll: () => void;
+  onCarryOverMoveItem: (entry: MyDayEntry<Todo>) => void;
+  onCarryOverDismissItem: (entry: MyDayEntry<Todo>) => void;
 }) {
-  const sensors = useTodoSensors();
-  if (items.length === 0) return null;
-
-  const handleDragEnd = (event: DragEndEvent) => {
-    const { active, over } = event;
-    if (!over || active.id === over.id) return;
-    const oldIndex = items.findIndex((todo) => todo._id === active.id);
-    const newIndex = items.findIndex((todo) => todo._id === over.id);
-    if (oldIndex === -1 || newIndex === -1) return;
-    const next = arrayMove(items, oldIndex, newIndex);
-    onReorder(next.map((todo, index) => ({ id: todo._id, focusOrder: index })));
-  };
+  if (entries.length === 0 && carryOver.length === 0) return null;
 
   return (
     <section className="mb-4">
@@ -78,37 +103,58 @@ export function MyDaySection({
           <SunIcon filled className="h-4 w-4 text-amber-500" />
           <h2 className="font-hand text-2xl leading-none text-amber-700">my day</h2>
           <span className="rounded-md bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-700">
-            {items.length}
+            {entries.length}
           </span>
           <span className="ml-auto text-[10px] font-bold text-amber-600/70">
             focus for {today}
           </span>
-          <button
-            type="button"
-            onClick={onClear}
-            className="rounded px-2 py-1 text-[10px] font-bold uppercase tracking-wider text-amber-600 transition-colors hover:bg-amber-100 hover:text-amber-700"
-          >
-            Clear
-          </button>
-        </div>
-        <div className="space-y-1 p-2">
-          <DndContext
-            sensors={sensors}
-            collisionDetection={closestCenter}
-            onDragEnd={handleDragEnd}
-          >
-            <SortableContext
-              items={items.map((todo) => todo._id)}
-              strategy={verticalListSortingStrategy}
+          {entries.length > 0 && (
+            <button
+              type="button"
+              onClick={onClear}
+              className="rounded px-2 py-1 text-[10px] font-bold uppercase tracking-wider text-amber-600 transition-colors hover:bg-amber-100 hover:text-amber-700"
             >
-              {items.map((todo) =>
-                renderRow(todo, {
-                  isCatchup: effectiveCategory(todo) === "lecture_catchup",
-                  sortable: true,
-                }),
-              )}
-            </SortableContext>
-          </DndContext>
+              Clear
+            </button>
+          )}
+        </div>
+        {entries.length > 0 && (
+          <DailyCapacityBar
+            entries={entries}
+            spent={spent ?? EMPTY_SPENT}
+            today={today}
+            classMinutesToday={classMinutesToday}
+          />
+        )}
+        <div className="p-2">
+          {carryOver.length > 0 && (
+            <CarryOverTray
+              entries={carryOver}
+              onMoveAll={onCarryOverMoveAll}
+              onDismissAll={onCarryOverDismissAll}
+              onMoveItem={onCarryOverMoveItem}
+              onDismissItem={onCarryOverDismissItem}
+              onOpenTask={onOpenTask}
+            />
+          )}
+          {entries.length > 0 ? (
+            <MyDayGroupedEntries
+              entries={entries}
+              spent={spent}
+              sortable
+              renderStandaloneRow={renderRow}
+              onOpenTask={onOpenTask}
+              onToggleTaskDone={onToggleTaskDone}
+              onToggleSubTaskDone={onToggleSubTaskDone}
+              onRemoveFromMyDay={onRemoveFromMyDay}
+              onStartPomo={onStartPomo}
+              onReorder={onReorder}
+            />
+          ) : (
+            <p className="py-3 text-center text-xs font-medium text-amber-700/70">
+              No items in My Day yet.
+            </p>
+          )}
         </div>
       </div>
     </section>

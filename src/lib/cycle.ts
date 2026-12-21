@@ -4,6 +4,8 @@ export interface CycleTask {
   _id: string;
   title: string;
   moduleName?: string;
+  subTaskId?: string;
+  subTaskName?: string;
 }
 
 /** A work block that has no task or custom label yet. */
@@ -43,6 +45,8 @@ export function addTaskToCycle(
     taskId: task._id,
     taskTopic: task.moduleName || task.title,
     taskName: task.title,
+    subTaskId: task.subTaskId,
+    subTaskName: task.subTaskName,
   };
 
   if (blankIndex >= 0) {

@@ -1,5 +1,9 @@
 import { useCallback, useMemo } from "react";
-import type { PomoSession, SessionTaskRef } from "../lib/pomo";
+import type {
+  PomoSession,
+  SessionTaskRef,
+  SessionUpdatePatch,
+} from "../lib/pomo";
 import { getLocalStorage, PersistentStore, useStoreValue } from "./guestStore";
 
 const KEY = "unitrack:guest:pomo:sessions";
@@ -25,11 +29,82 @@ function normalizeSessions(value: unknown): PomoSession[] {
       topic: typeof raw.topic === "string" ? raw.topic : "Work",
       taskId: typeof raw.taskId === "string" ? raw.taskId : undefined,
       taskName: typeof raw.taskName === "string" ? raw.taskName : undefined,
+      subTaskId: typeof raw.subTaskId === "string" ? raw.subTaskId : undefined,
+      subTaskName:
+        typeof raw.subTaskName === "string" ? raw.subTaskName : undefined,
+      notes: typeof raw.notes === "string" ? raw.notes : undefined,
     });
   }
   return sessions.sort((a, b) =>
     `${b.date} ${b.time}`.localeCompare(`${a.date} ${a.time}`),
   );
+}
+
+/** Pure session patch application, shared by the hook and tests. */
+export function applySessionPatch(
+  session: PomoSession,
+  patch: SessionUpdatePatch,
+): PomoSession {
+  const next: PomoSession = { ...session };
+  if (patch.notes !== undefined) {
+    next.notes = patch.notes === null ? undefined : (patch.notes.trim() || undefined);
+  }
+  if (patch.topic !== undefined) {
+    next.topic = patch.topic.trim() || "Work";
+  }
+  if (patch.taskId !== undefined) {
+    if (patch.taskId === null) {
+      next.taskId = undefined;
+      next.taskName =
+        patch.taskName === undefined || patch.taskName === null
+          ? undefined
+          : (patch.taskName.trim() || undefined);
+      next.subTaskId = undefined;
+      next.subTaskName = undefined;
+    } else {
+      const switched = patch.taskId !== session.taskId;
+      next.taskId = patch.taskId;
+      if (patch.taskName !== undefined) {
+        next.taskName =
+          patch.taskName === null ? undefined : (patch.taskName.trim() || undefined);
+      }
+      if (switched && patch.subTaskId === undefined) {
+        next.subTaskId = undefined;
+        next.subTaskName = undefined;
+      }
+    }
+  } else if (patch.taskName !== undefined) {
+    next.taskName =
+      patch.taskName === null ? undefined : (patch.taskName.trim() || undefined);
+  }
+
+  if (patch.subTaskId !== undefined && patch.taskId !== null) {
+    if (patch.subTaskId === null) {
+      next.subTaskId = undefined;
+      next.subTaskName = undefined;
+    } else {
+      const trimmed = patch.subTaskId.trim();
+      if (!trimmed) {
+        next.subTaskId = undefined;
+        next.subTaskName = undefined;
+      } else {
+        next.subTaskId = trimmed;
+        if (patch.subTaskName !== undefined) {
+          next.subTaskName =
+            patch.subTaskName === null
+              ? undefined
+              : (patch.subTaskName.trim() || undefined);
+        }
+      }
+    }
+  } else if (patch.subTaskName !== undefined && patch.taskId !== null) {
+    next.subTaskName =
+      patch.subTaskName === null
+        ? undefined
+        : (patch.subTaskName.trim() || undefined);
+  }
+
+  return next;
 }
 
 export const guestPomoStore = new PersistentStore<PomoSession[]>(
@@ -53,20 +128,34 @@ export function useGuestPomoSessions(active: boolean) {
       minutes: number,
       topic: string,
       task?: SessionTaskRef,
-    ) => {
+    ): Promise<string> => {
       const safeMinutes = Number.isFinite(minutes)
         ? Math.min(1440, Math.max(1, Math.round(minutes)))
         : 1;
+      const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
       const session: PomoSession = {
-        _id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        _id: id,
         date,
         time: (time || sessionTime()).slice(0, 5),
         minutes: safeMinutes,
         topic: topic.trim() || "Work",
         taskId: task?.taskId,
         taskName: task?.taskName,
+        subTaskId: task?.subTaskId,
+        subTaskName: task?.subTaskName,
+        notes: task?.notes?.trim() || undefined,
       };
       guestPomoStore.set((prev) => [session, ...prev]);
+      return id;
+    },
+    [],
+  );
+
+  const updateSession = useCallback(
+    async (id: string, patch: SessionUpdatePatch) => {
+      guestPomoStore.set((prev) =>
+        prev.map((s) => (s._id === id ? applySessionPatch(s, patch) : s)),
+      );
     },
     [],
   );
@@ -80,8 +169,8 @@ export function useGuestPomoSessions(active: boolean) {
   }, []);
 
   const actions = useMemo(
-    () => ({ addSession, removeSession, clearAll }),
-    [addSession, removeSession, clearAll],
+    () => ({ addSession, updateSession, removeSession, clearAll }),
+    [addSession, updateSession, removeSession, clearAll],
   );
 
   return { sessions: active ? sessions : [], actions };

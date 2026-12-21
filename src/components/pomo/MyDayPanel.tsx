@@ -60,21 +60,28 @@ export function MyDayTaskPicker({
 
   return (
     <div className="flex gap-1.5 flex-wrap">
-      {tasks.map((task) => (
-        <button
-          key={task._id}
-          onClick={() => onSelect(task._id)}
-          title={task.title}
-          className={`inline-flex items-center gap-1.5 max-w-full text-xs px-2.5 py-1.5 rounded-lg font-medium transition-colors border ${
-            selectedId === task._id
-              ? "border-amber-300 bg-amber-50 text-amber-700"
-              : "border-cream-200 bg-white text-stone-500 hover:border-amber-200"
-          }`}
-        >
-          {task.moduleName && <ModuleBadge name={task.moduleName} />}
-          <span className="truncate">{task.title}</span>
-        </button>
-      ))}
+      {tasks.map((task) => {
+        const key = task.key ?? task._id;
+        const label = task.subTaskName
+          ? `${task.title} → ${task.subTaskName}`
+          : task.title;
+        return (
+          <button
+            key={key}
+            type="button"
+            onClick={() => onSelect(key)}
+            title={label}
+            className={`inline-flex items-center gap-1.5 max-w-full text-xs px-2.5 py-1.5 rounded-lg font-medium transition-colors border ${
+              selectedId === key
+                ? "border-amber-300 bg-amber-50 text-amber-700"
+                : "border-cream-200 bg-white text-stone-500 hover:border-amber-200"
+            }`}
+          >
+            {task.moduleName && <ModuleBadge name={task.moduleName} />}
+            <span className="truncate">{label}</span>
+          </button>
+        );
+      })}
     </div>
   );
 }
@@ -125,15 +132,18 @@ export function MyDayPanel({
             Drag onto a work block — or tap a task, then a block.
           </p>
           <div className="space-y-1">
-            {tasks.map((task) => (
-              <DraggableTaskChip
-                key={task._id}
-                task={task}
-                assigned={assignedLabels?.[task._id] ?? []}
-                armed={armedTaskId === task._id}
-                onTap={() => onArmTask(armedTaskId === task._id ? null : task._id)}
-              />
-            ))}
+            {tasks.map((task) => {
+              const key = task.key ?? task._id;
+              return (
+                <DraggableTaskChip
+                  key={key}
+                  task={task}
+                  assigned={assignedLabels?.[key] ?? []}
+                  armed={armedTaskId === key}
+                  onTap={() => onArmTask(armedTaskId === key ? null : key)}
+                />
+              );
+            })}
           </div>
           {onGoToTodos && (
             <button

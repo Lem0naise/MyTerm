@@ -1,5 +1,33 @@
+import {
+  computeProjectProgress,
+  selectMyDayEntries,
+  type AggregatedSpent,
+} from "../../convex/lib/planning";
 import { addDaysLocal, getTodayLocal, startOfWeekLocal } from "./date";
 import type { Category, Module, Todo } from "./types";
+
+export {
+  effectiveTodoEstimate,
+  computeSubTaskProgress,
+  computeProjectProgress,
+  isSubTaskInMyDay,
+  selectMyDayEntries,
+  selectCarryOverEntries,
+  computeBehindSchedule,
+  isDateBlocked,
+  countAvailableStudyDays,
+  getEffectiveDailyBudget,
+  computeExamCountdowns,
+  planReschedule,
+  subTaskSpentKey,
+  type MyDayEntry,
+  type ProjectProgress,
+  type BehindScheduleSummary,
+  type ExamCountdown,
+  type RescheduleMove,
+  type ReschedulePlanResult,
+  type AggregatedSpent,
+} from "../../convex/lib/planning";
 
 export const CATEGORY_ORDER: Category[] = ["project", "other", "lecture_catchup"];
 
@@ -68,14 +96,11 @@ export function formatDue(dateStr: string): {
   return { text: shortDate, overdue: false, today: false };
 }
 
-export function computeProgress(todo: Todo): number | null {
-  if (todo.category !== "project") return null;
-  if (todo.subTasks && todo.subTasks.length > 0) {
-    const done = todo.subTasks.filter((s) => s.done).length;
-    return Math.round((done / todo.subTasks.length) * 100);
-  }
-  if (typeof todo.manualProgress === "number") return todo.manualProgress;
-  return null;
+export function computeProgress(
+  todo: Todo,
+  spent?: AggregatedSpent,
+): number | null {
+  return computeProjectProgress(todo, spent).progressPercent;
 }
 
 export function effectiveCategory(todo: Todo): Category {
@@ -418,14 +443,18 @@ export function groupByDate(items: Todo[], today = getTodayLocal()): DateGroup[]
     });
 }
 
-export function todoCounts(todos: Todo[] | null | undefined, today: string) {
+export function todoCounts(
+  todos: Todo[] | null | undefined,
+  today: string,
+  autoFillPlanned = true,
+) {
   const all = todos ?? [];
   const pending = all.filter((t) => !t.completed);
   return {
     total: all.length,
     pending: pending.length,
     completed: all.length - pending.length,
-    myDay: pending.filter((t) => isFocusToday(t, today) && !isSnoozed(t, today)).length,
+    myDay: selectMyDayEntries(pending, today, autoFillPlanned).length,
     overdue: pending.filter((t) => t.dueDate && t.dueDate < today).length,
     dueToday: pending.filter((t) => t.dueDate === today).length,
   };

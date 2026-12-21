@@ -1,20 +1,30 @@
+import { useMemo } from "react";
+import { usePlanning } from "../../data/usePlanning";
+import { useAggregatedSpent } from "../../data/usePomoSessions";
+import { useTimetableForDate } from "../../data/useTimetableEvents";
 import { useTodos } from "../../data/useTodos";
-import { useTaskSpent } from "../../data/usePomoSessions";
 import { useTaskEditor } from "../tasks/taskModalsContext";
 import { formatDuration } from "../../lib/duration";
+import { sumTimetableMinutes } from "../../lib/timetableStatus";
 import {
-  computeProgress,
+  computeProjectProgress,
   effectiveCategory,
+  effectiveTodoEstimate,
   formatDue,
   groupHomeTasks,
   isFocusToday,
   isSnoozed,
   pickNextAction,
-  selectMyDay,
+  selectCarryOverEntries,
+  selectMyDayEntries,
+  type AggregatedSpent,
+  type MyDayEntry,
 } from "../../lib/tasks";
 import type { Todo } from "../../lib/types";
 import type { StartableTask } from "../pomo/startForTask";
-import { PlayIcon, SunIcon } from "../icons";
+import { CheckIcon, PlayIcon, SunIcon } from "../icons";
+import { DailyCapacityBar } from "../todos/DailyCapacityBar";
+import { CarryOverTray, MyDayGroupedEntries } from "../todos/MyDayList";
 import { Badge, EmptyState, Spinner } from "../ui/Feedback";
 import { useToast } from "../../data/toastContext";
 import { PanelCard } from "./PanelCard";
@@ -40,17 +50,30 @@ export function TasksPanel({
   onStartPomo: (task: StartableTask) => void;
 }) {
   const { todos, actions } = useTodos({ includeCompleted: false });
-  const spentByTask = useTaskSpent(todos);
+  const { planning } = usePlanning();
+  const spent = useAggregatedSpent();
+  const dayOfWeek = new Date(todayStr + "T12:00:00").getDay();
+  const { events: todayEvents } = useTimetableForDate(todayStr, dayOfWeek);
+  const classMinutesToday = useMemo(
+    () => sumTimetableMinutes(todayEvents ?? []),
+    [todayEvents],
+  );
   const { push } = useToast();
   const { openCreateTask, openTaskFocus } = useTaskEditor();
 
   const visible = (todos ?? []).filter((todo) => !isSnoozed(todo, todayStr));
-  const myDay = selectMyDay(visible, todayStr);
-  const nextAction =
-    myDay.length > 0 ? pickNextAction(myDay, todayStr) : pickNextAction(visible, todayStr);
+  const myDayEntries = selectMyDayEntries(
+    visible,
+    todayStr,
+    planning.autoFillPlannedToMyDay,
+  );
+  const carryOverEntries = selectCarryOverEntries(visible, todayStr);
+  const nextEntry = myDayEntries[0] ?? null;
+  const fallbackNext = nextEntry ? null : pickNextAction(visible, todayStr);
   const groups = groupHomeTasks(visible, todayStr);
   const totalCount = (todos ?? []).length;
-  const showNudge = totalCount >= OVERLOAD_THRESHOLD && myDay.length === 0;
+  const showNudge =
+    totalCount >= OVERLOAD_THRESHOLD && myDayEntries.length === 0;
 
   const startPomo = (todo: Todo) => {
     onStartPomo({
@@ -69,6 +92,27 @@ export function TasksPanel({
     const focused = isFocusToday(todo, todayStr);
     void actions.setFocus(todo._id, focused ? undefined : todayStr);
   };
+
+  const removeFromMyDay = (entry: MyDayEntry<Todo>) => {
+    if (entry.kind === "subtask") {
+      void actions.setFocus(entry.taskId, undefined, {
+        subTaskId: entry.subTaskId,
+        dismissDate: todayStr,
+      });
+    } else {
+      void actions.setFocus(entry.taskId, undefined);
+    }
+  };
+
+  const toCarryOverRefs = (entries: MyDayEntry<Todo>[]) =>
+    entries.map((entry) => ({
+      id: entry.taskId,
+      subTaskId: entry.kind === "subtask" ? entry.subTaskId : undefined,
+    }));
+
+  const nextTask = nextEntry ? nextEntry.todo : fallbackNext;
+  const nextSubTask =
+    nextEntry && nextEntry.kind === "subtask" ? nextEntry.subTask : null;
 
   return (
     <PanelCard
@@ -92,7 +136,7 @@ export function TasksPanel({
     >
       {todos === undefined ? (
         <Spinner />
-      ) : visible.length === 0 && !nextAction ? (
+      ) : visible.length === 0 && !nextTask ? (
         <EmptyState title="All caught up" message="Nothing urgent right now." />
       ) : (
         <div className="space-y-3">
@@ -114,7 +158,7 @@ export function TasksPanel({
             </div>
           )}
 
-          {nextAction && (
+          {nextTask && (
             <div className="rounded-xl border border-rose-200 bg-rose-50/50 p-3">
               <p className="mb-1.5 text-[10px] font-bold uppercase tracking-wider text-rose-500">
                 Next up
@@ -122,7 +166,17 @@ export function TasksPanel({
               <div className="flex items-center gap-2">
                 <button
                   type="button"
-                  onClick={() => startPomo(nextAction)}
+                  onClick={() =>
+                    nextSubTask
+                      ? onStartPomo({
+                          _id: nextTask._id,
+                          title: nextTask.title,
+                          moduleName: nextTask.moduleName,
+                          subTaskId: nextSubTask.id,
+                          subTaskName: nextSubTask.title,
+                        })
+                      : startPomo(nextTask)
+                  }
                   title="Start a focus session"
                   className="flex h-7 w-7 flex-shrink-0 items-center justify-center rounded-full bg-rose-400 text-white shadow-sm transition-colors hover:bg-rose-500"
                 >
@@ -130,50 +184,137 @@ export function TasksPanel({
                 </button>
                 <button
                   type="button"
-                  onClick={() => openTaskFocus(nextAction)}
-                  className="min-w-0 flex-1 truncate text-left text-sm font-semibold text-stone-700"
+                  onClick={() => openTaskFocus(nextTask)}
+                  className="min-w-0 flex-1 text-left"
                 >
-                  {nextAction.title}
+                  {nextSubTask ? (
+                    <>
+                      <span className="block truncate text-[10px] font-bold text-stone-400">
+                        {nextTask.title}
+                      </span>
+                      <span className="block truncate text-sm font-semibold text-stone-700">
+                        {nextSubTask.title}
+                      </span>
+                    </>
+                  ) : (
+                    <span className="block truncate text-sm font-semibold text-stone-700">
+                      {nextTask.title}
+                    </span>
+                  )}
                 </button>
-                {nextAction.moduleName && (
+                {nextTask.moduleName && (
                   <Badge tone="lavender" className="max-w-[80px] truncate">
-                    {nextAction.moduleName}
+                    {nextTask.moduleName}
                   </Badge>
                 )}
-                <button
-                  type="button"
-                  onClick={() => toggleFocus(nextAction)}
-                  aria-label={
-                    isFocusToday(nextAction, todayStr)
-                      ? "Remove from My Day"
-                      : "Add to My Day"
-                  }
-                  className={`flex-shrink-0 rounded p-1 transition-colors ${
-                    isFocusToday(nextAction, todayStr)
-                      ? "text-amber-500 hover:bg-amber-100"
-                      : "text-stone-300 hover:bg-amber-100 hover:text-amber-500"
-                  }`}
-                >
-                  <SunIcon filled={isFocusToday(nextAction, todayStr)} />
-                </button>
+                {!nextSubTask && (
+                  <button
+                    type="button"
+                    onClick={() => toggleFocus(nextTask)}
+                    aria-label={
+                      isFocusToday(nextTask, todayStr)
+                        ? "Remove from My Day"
+                        : "Add to My Day"
+                    }
+                    className={`flex-shrink-0 rounded p-1 transition-colors ${
+                      isFocusToday(nextTask, todayStr)
+                        ? "text-amber-500 hover:bg-amber-100"
+                        : "text-stone-300 hover:bg-amber-100 hover:text-amber-500"
+                    }`}
+                  >
+                    <SunIcon filled={isFocusToday(nextTask, todayStr)} />
+                  </button>
+                )}
               </div>
             </div>
           )}
 
-          {myDay.length > 0 && (
-            <TodoGroup
-              label="My Day"
-              labelColor="text-amber-600"
-              bgFade="bg-amber-50/40"
-              todos={myDay}
-              todayStr={todayStr}
-              spentByTask={spentByTask}
-              onComplete={complete}
-              onStartPomo={startPomo}
-              onToggleFocus={toggleFocus}
-              onOpen={openTaskFocus}
-              forceAll
-            />
+          {(myDayEntries.length > 0 || carryOverEntries.length > 0) && (
+            <div className="space-y-2 rounded-xl border border-amber-200/80 bg-amber-50/40 p-2.5">
+              <div className="flex items-center gap-1.5">
+                <SunIcon filled className="h-3.5 w-3.5 text-amber-500" />
+                <p className="text-[10px] font-bold uppercase tracking-wider text-amber-700">
+                  My Day
+                </p>
+                {myDayEntries.length > 0 && (
+                  <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[9px] font-bold text-amber-700">
+                    {myDayEntries.length}
+                  </span>
+                )}
+              </div>
+
+              {myDayEntries.length > 0 && (
+                <DailyCapacityBar
+                  entries={myDayEntries}
+                  spent={spent}
+                  today={todayStr}
+                  classMinutesToday={classMinutesToday}
+                  compact
+                />
+              )}
+
+              {carryOverEntries.length > 0 && (
+                <CarryOverTray
+                  entries={carryOverEntries}
+                  compact
+                  onMoveAll={() =>
+                    void actions.carryOverFocus(
+                      "move_to_today",
+                      todayStr,
+                      toCarryOverRefs(carryOverEntries),
+                    )
+                  }
+                  onDismissAll={() =>
+                    void actions.carryOverFocus(
+                      "dismiss",
+                      todayStr,
+                      toCarryOverRefs(carryOverEntries),
+                    )
+                  }
+                  onMoveItem={(entry) =>
+                    void actions.carryOverFocus(
+                      "move_to_today",
+                      todayStr,
+                      toCarryOverRefs([entry]),
+                    )
+                  }
+                  onDismissItem={(entry) =>
+                    void actions.carryOverFocus(
+                      "dismiss",
+                      todayStr,
+                      toCarryOverRefs([entry]),
+                    )
+                  }
+                  onOpenTask={openTaskFocus}
+                />
+              )}
+
+              {myDayEntries.length > 0 && (
+                <MyDayGroupedEntries
+                  entries={myDayEntries}
+                  spent={spent}
+                  compact
+                  renderStandaloneRow={(todo) => (
+                    <TodoRow
+                      todo={todo}
+                      todayStr={todayStr}
+                      spent={spent}
+                      onComplete={() => complete(todo)}
+                      onStartPomo={() => startPomo(todo)}
+                      onToggleFocus={() => toggleFocus(todo)}
+                      onOpen={() => openTaskFocus(todo)}
+                    />
+                  )}
+                  onOpenTask={openTaskFocus}
+                  onToggleTaskDone={complete}
+                  onToggleSubTaskDone={(todo, subTaskId, done) =>
+                    void actions.patchSubTask(todo._id, subTaskId, { done })
+                  }
+                  onRemoveFromMyDay={removeFromMyDay}
+                  onStartPomo={onStartPomo}
+                />
+              )}
+            </div>
           )}
 
           {groups.map((group) => (
@@ -184,7 +325,7 @@ export function TasksPanel({
               bgFade={group.bgFade}
               todos={group.items}
               todayStr={todayStr}
-              spentByTask={spentByTask}
+              spent={spent}
               onComplete={complete}
               onStartPomo={startPomo}
               onToggleFocus={toggleFocus}
@@ -204,7 +345,7 @@ function TodoGroup({
   bgFade,
   todos,
   todayStr,
-  spentByTask,
+  spent,
   onComplete,
   onStartPomo,
   onToggleFocus,
@@ -217,7 +358,7 @@ function TodoGroup({
   bgFade: string;
   todos: Todo[];
   todayStr: string;
-  spentByTask: Map<string, { minutes: number }>;
+  spent: AggregatedSpent;
   onComplete: (todo: Todo) => void;
   onStartPomo: (todo: Todo) => void;
   onToggleFocus: (todo: Todo) => void;
@@ -239,7 +380,7 @@ function TodoGroup({
             key={todo._id}
             todo={todo}
             todayStr={todayStr}
-            spentMinutes={spentByTask.get(todo._id)?.minutes ?? 0}
+            spent={spent}
             onComplete={() => onComplete(todo)}
             onStartPomo={() => onStartPomo(todo)}
             onToggleFocus={() => onToggleFocus(todo)}
@@ -263,7 +404,7 @@ function TodoGroup({
 function TodoRow({
   todo,
   todayStr,
-  spentMinutes,
+  spent,
   onComplete,
   onStartPomo,
   onToggleFocus,
@@ -271,7 +412,7 @@ function TodoRow({
 }: {
   todo: Todo;
   todayStr: string;
-  spentMinutes: number;
+  spent: AggregatedSpent;
   onComplete: () => void;
   onStartPomo: () => void;
   onToggleFocus: () => void;
@@ -279,7 +420,8 @@ function TodoRow({
 }) {
   const due = todo.dueDate ? formatDue(todo.dueDate) : null;
   const isProject = effectiveCategory(todo) === "project";
-  const progress = isProject ? computeProgress(todo) : null;
+  const progress = computeProjectProgress(todo, spent);
+  const effectiveEst = effectiveTodoEstimate(todo);
   const focused = isFocusToday(todo, todayStr);
 
   return (
@@ -315,22 +457,37 @@ function TodoRow({
         <div className="min-w-0 flex-1">
           <p className="truncate text-sm font-semibold text-stone-700">{todo.title}</p>
         </div>
+        {!todo.completed && progress.allStepsDone && (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onComplete();
+            }}
+            className="inline-flex flex-shrink-0 items-center gap-1 rounded-md bg-mint-500 px-1.5 py-0.5 text-[9px] font-bold text-white shadow-xs transition-colors hover:bg-mint-600"
+          >
+            <CheckIcon className="h-2.5 w-2.5" />
+            Complete
+          </button>
+        )}
         {todo.moduleName && (
           <Badge tone="lavender" className="max-w-[80px] truncate">
             {todo.moduleName}
           </Badge>
         )}
-        {spentMinutes > 0 && (
+        {progress.spentMinutes > 0 && !effectiveEst && (
           <span className="flex-shrink-0 text-[9px] font-bold text-mint-600">
-            {formatDuration(spentMinutes)}
+            {formatDuration(progress.spentMinutes)}
           </span>
         )}
-        {todo.estimateMinutes ? (
+        {effectiveEst ? (
           <span
             className="flex-shrink-0 rounded bg-stone-100 px-1 py-0.5 text-[9px] font-bold text-stone-500"
             title="Estimated effort"
           >
-            {formatDuration(todo.estimateMinutes)}
+            {progress.spentMinutes > 0
+              ? `${formatDuration(progress.spentMinutes)} / ${formatDuration(effectiveEst)}`
+              : formatDuration(effectiveEst)}
           </span>
         ) : null}
         {due && (
@@ -363,19 +520,29 @@ function TodoRow({
           <SunIcon filled={focused} />
         </button>
       </div>
-      {isProject && progress !== null && (
-        <div className="flex items-center gap-2 pl-6.5">
-          <div className="h-1 flex-1 overflow-hidden rounded-full bg-rose-100">
-            <div
-              className="h-full rounded-full bg-rose-300 transition-all duration-300"
-              style={{ width: `${progress}%` }}
-            />
+      {(isProject || progress.totalSteps > 0) &&
+        progress.progressPercent !== null && (
+          <div className="flex items-center gap-2 pl-6.5">
+            <div className="h-1 flex-1 overflow-hidden rounded-full bg-rose-100">
+              <div
+                className={`h-full rounded-full transition-all duration-300 ${
+                  progress.allStepsDone ? "bg-mint-500" : "bg-rose-300"
+                }`}
+                style={{ width: `${progress.progressPercent}%` }}
+              />
+            </div>
+            <span
+              className={`flex-shrink-0 text-right text-[9px] font-bold ${
+                progress.allStepsDone ? "text-mint-600" : "text-rose-400"
+              }`}
+            >
+              {progress.totalSteps > 0
+                ? `${progress.completedSteps}/${progress.totalSteps} · `
+                : ""}
+              {progress.progressPercent}%
+            </span>
           </div>
-          <span className="w-7 text-right text-[9px] font-bold text-rose-400">
-            {progress}%
-          </span>
-        </div>
-      )}
+        )}
     </div>
   );
 }

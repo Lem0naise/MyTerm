@@ -84,6 +84,16 @@ export async function removeModuleForUser(
     }
   }
 
+  const exams = await ctx.db
+    .query("exams")
+    .withIndex("by_module", (q) => q.eq("moduleId", id))
+    .collect();
+  for (const exam of exams) {
+    if (exam.userId === userId) {
+      await ctx.db.patch(exam._id, { moduleId: undefined });
+    }
+  }
+
   await ctx.db.delete(id);
 }
 

@@ -37,12 +37,72 @@ export function useTimerTick(): number {
   return useSyncExternalStore(subscribeTimerTick, getTimerTick, getTimerTick);
 }
 
+export interface LastSavedSession {
+  sessionId?: string;
+  taskId?: string;
+  subTaskId?: string;
+  taskName?: string;
+  subTaskName?: string;
+  topic: string;
+  minutes: number;
+  completedAt: number;
+}
+
+let lastSavedSession: LastSavedSession | null = null;
+const lastSavedListeners = new Set<() => void>();
+
+function emitLastSaved(): void {
+  for (const listener of lastSavedListeners) listener();
+}
+
+export function setLastSavedSession(session: LastSavedSession | null): void {
+  lastSavedSession = session;
+  emitLastSaved();
+}
+
+/** Attach the persisted session id once the save mutation resolves. */
+export function attachLastSavedSessionId(
+  expected: LastSavedSession,
+  sessionId: string,
+): void {
+  if (lastSavedSession !== expected) return;
+  lastSavedSession = { ...expected, sessionId };
+  emitLastSaved();
+}
+
+export function clearLastSavedSession(): void {
+  if (lastSavedSession === null) return;
+  lastSavedSession = null;
+  emitLastSaved();
+}
+
+function subscribeLastSavedSession(listener: () => void): () => void {
+  lastSavedListeners.add(listener);
+  return () => {
+    lastSavedListeners.delete(listener);
+  };
+}
+
+function getLastSavedSession(): LastSavedSession | null {
+  return lastSavedSession;
+}
+
+export function useLastSavedSession(): LastSavedSession | null {
+  return useSyncExternalStore(
+    subscribeLastSavedSession,
+    getLastSavedSession,
+    getLastSavedSession,
+  );
+}
+
 interface PersistedTimer {
   mode: "timer" | "stopwatch";
   subMode: "work" | "break";
   topic: string;
   taskName: string;
   taskId?: string;
+  subTaskId?: string;
+  subTaskName?: string;
   startTime: number;
   isPaused: boolean;
   pausedTime: number | null;
@@ -99,6 +159,8 @@ export function persist() {
     topic: instance.topic,
     taskName: instance.taskName,
     taskId: instance.taskId,
+    subTaskId: instance.subTaskId,
+    subTaskName: instance.subTaskName,
     startTime: instance.startTime?.getTime() ?? Date.now(),
     isPaused: instance.isPaused,
     pausedTime: instance.pausedTime?.getTime() ?? null,
@@ -114,6 +176,8 @@ export function persist() {
       taskId: p.taskId,
       taskTopic: p.taskTopic,
       taskName: p.taskName,
+      subTaskId: p.subTaskId,
+      subTaskName: p.subTaskName,
     }));
     data.currentPhaseIndex = instance.currentPhaseIndex;
     data.phaseEndTime = instance.endTime?.getTime() ?? undefined;
@@ -149,9 +213,18 @@ export function restoreTimer(): PomoTimer | null {
         timer.endTime = data.phaseEndTime ? new Date(data.phaseEndTime) : null;
         timer.topic = timer.phase.taskTopic || "";
         timer.taskName = timer.phase.taskName || "";
+        timer.taskId = timer.phase.taskId;
+        timer.subTaskId = timer.phase.subTaskId;
+        timer.subTaskName = timer.phase.subTaskName;
       }
     } else {
-      timer.initStopwatch(data.topic, data.taskName, data.taskId);
+      timer.initStopwatch(
+        data.topic,
+        data.taskName,
+        data.taskId,
+        data.subTaskId,
+        data.subTaskName,
+      );
       timer.subMode = data.subMode;
       timer.startTime = new Date(data.startTime);
     }
@@ -192,11 +265,17 @@ export function startTimer(blocks: CycleBlock[]): PomoTimer {
   return instance;
 }
 
-export function startStopwatch(topic: string, taskName: string, taskId?: string): PomoTimer {
+export function startStopwatch(
+  topic: string,
+  taskName: string,
+  taskId?: string,
+  subTaskId?: string,
+  subTaskName?: string,
+): PomoTimer {
   hasRestored = true;
   unlockAudio();
   instance = new PomoTimer();
-  instance.initStopwatch(topic, taskName, taskId);
+  instance.initStopwatch(topic, taskName, taskId, subTaskId, subTaskName);
   persist();
   return instance;
 }

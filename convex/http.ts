@@ -33,6 +33,8 @@ const QUERY_OPS = {
   listFocusSessions: internal.mcpBridge.listFocusSessions,
   getFocusStats: internal.mcpBridge.getFocusStats,
   getTaskFocusSummary: internal.mcpBridge.getTaskFocusSummary,
+  listExams: internal.mcpBridge.listExams,
+  getPlanningSettings: internal.mcpBridge.getPlanningSettings,
 } as const;
 
 const MUTATION_OPS = {
@@ -54,6 +56,7 @@ const MUTATION_OPS = {
   setTaskEstimate: internal.mcpBridge.setTaskEstimate,
   setMyDay: internal.mcpBridge.setMyDay,
   reorderMyDay: internal.mcpBridge.reorderMyDay,
+  carryOverMyDay: internal.mcpBridge.carryOverMyDay,
   reorderTasks: internal.mcpBridge.reorderTasks,
   snoozeTask: internal.mcpBridge.snoozeTask,
   bulkUpdateTasks: internal.mcpBridge.bulkUpdateTasks,
@@ -64,8 +67,14 @@ const MUTATION_OPS = {
   assignEventModule: internal.mcpBridge.assignEventModule,
   autoAssignModules: internal.mcpBridge.autoAssignModules,
   logFocusSession: internal.mcpBridge.logFocusSession,
+  updateFocusSession: internal.mcpBridge.updateFocusSession,
   deleteFocusSession: internal.mcpBridge.deleteFocusSession,
   clearAllFocusSessions: internal.mcpBridge.clearAllFocusSessions,
+  createExam: internal.mcpBridge.createExam,
+  updateExam: internal.mcpBridge.updateExam,
+  deleteExam: internal.mcpBridge.deleteExam,
+  updatePlanningSettings: internal.mcpBridge.updatePlanningSettings,
+  rescheduleSubtasks: internal.mcpBridge.rescheduleSubtasks,
 } as const;
 
 const ACTION_OPS = {

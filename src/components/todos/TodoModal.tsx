@@ -1,11 +1,13 @@
 import { useState } from "react";
+import { useExams } from "../../data/useExams";
 import { useModules } from "../../data/useModules";
 import { useTimetableList } from "../../data/useTimetableEvents";
 import { formatDuration } from "../../lib/duration";
 import {
-  CATEGORY_ORDER,
   CATEGORY_META,
+  CATEGORY_ORDER,
   ESTIMATE_PRESETS,
+  formatShortDate,
 } from "../../lib/tasks";
 import type { Category, LinkedTodo, SubTask } from "../../lib/types";
 import { Button, IconButton } from "../ui/Button";
@@ -24,6 +26,7 @@ export interface TodoFormValues {
   estimateMinutes: number | null;
   linkedEventId: string | null;
   moduleId: string | null;
+  examId: string | null;
 }
 
 function genId(): string {
@@ -46,6 +49,7 @@ export function TodoModal({
   onSubmit: (values: TodoFormValues) => Promise<boolean | void> | boolean | void;
 }) {
   const modules = useModules();
+  const { exams } = useExams();
   const events = useTimetableList();
 
   const [title, setTitle] = useState(initial?.title ?? "");
@@ -55,6 +59,8 @@ export function TodoModal({
   const [category, setCategory] = useState<Category>(initial?.category ?? "other");
   const [subTasks, setSubTasks] = useState<SubTask[]>(initial?.subTasks ?? []);
   const [newSubTask, setNewSubTask] = useState("");
+  const [newSubTaskEst, setNewSubTaskEst] = useState("");
+  const [newSubTaskDate, setNewSubTaskDate] = useState("");
   const [manualProgress, setManualProgress] = useState(initial?.manualProgress ?? 0);
   const [estimateHours, setEstimateHours] = useState(() => {
     if (!initial?.estimateMinutes) return "";
@@ -62,7 +68,10 @@ export function TodoModal({
   });
   const [linkedEventId, setLinkedEventId] = useState(initial?.linkedEventId ?? "");
   const [moduleId, setModuleId] = useState(initial?.moduleId ?? "");
+  const [examId, setExamId] = useState(initial?.examId ?? "");
   const [saving, setSaving] = useState(false);
+
+  const selectedExam = exams.find((exam) => exam._id === examId) ?? null;
 
   const estimateMinutes = (() => {
     const hours = Number(estimateHours);
@@ -72,20 +81,80 @@ export function TodoModal({
     return Math.round(hours * 60);
   })();
 
+  const handleExamChange = (nextExamId: string) => {
+    setExamId(nextExamId);
+    const chosen = exams.find((exam) => exam._id === nextExamId);
+    if (!chosen) return;
+    if (chosen.moduleId && !moduleId) {
+      setModuleId(chosen.moduleId);
+    }
+    if (!initial && !dueDate) {
+      setDueDate(chosen.date);
+    }
+  };
+
   const addSubTask = () => {
     const trimmed = newSubTask.trim();
     if (!trimmed) return;
-    setSubTasks((prev) => [...prev, { id: genId(), title: trimmed, done: false }]);
+    const est = Number(newSubTaskEst);
+    setSubTasks((prev) => [
+      ...prev,
+      {
+        id: genId(),
+        title: trimmed,
+        done: false,
+        estimateMinutes:
+          newSubTaskEst.trim() && Number.isFinite(est) && est > 0
+            ? Math.round(est)
+            : undefined,
+        plannedDate: newSubTaskDate || undefined,
+      },
+    ]);
     setNewSubTask("");
+    setNewSubTaskEst("");
+    setNewSubTaskDate("");
+  };
+
+  const patchLocalSubTask = (id: string, patch: Partial<SubTask>) => {
+    setSubTasks((prev) =>
+      prev.map((st) => (st.id === id ? { ...st, ...patch } : st)),
+    );
+  };
+
+  const moveSubTask = (index: number, dir: -1 | 1) => {
+    setSubTasks((prev) => {
+      const target = index + dir;
+      if (target < 0 || target >= prev.length) return prev;
+      const next = [...prev];
+      [next[index], next[target]] = [next[target], next[index]];
+      return next;
+    });
   };
 
   const handleSubmit = async (event: React.FormEvent) => {
     event.preventDefault();
     if (!title.trim() || saving) return;
     const pendingStep = newSubTask.trim();
+    const pendingEst = Number(newSubTaskEst);
     const finalSubTasks = pendingStep
-      ? [...subTasks, { id: genId(), title: pendingStep, done: false }]
+      ? [
+          ...subTasks,
+          {
+            id: genId(),
+            title: pendingStep,
+            done: false,
+            estimateMinutes:
+              newSubTaskEst.trim() && Number.isFinite(pendingEst) && pendingEst > 0
+                ? Math.round(pendingEst)
+                : undefined,
+            plannedDate: newSubTaskDate || undefined,
+          },
+        ]
       : subTasks;
+    const cleanedSubTasks = finalSubTasks.map((st) => ({
+      ...st,
+      title: st.title.trim() || st.title,
+    }));
     setSaving(true);
     try {
       const ok = await onSubmit({
@@ -94,11 +163,12 @@ export function TodoModal({
         dueDate: dueDate || null,
         highPriority,
         category,
-        subTasks: finalSubTasks,
+        subTasks: cleanedSubTasks,
         manualProgress,
         estimateMinutes,
         linkedEventId: linkedEventId || null,
         moduleId: moduleId || null,
+        examId: examId || null,
       });
       if (ok !== false) {
         onClose();
@@ -107,6 +177,8 @@ export function TodoModal({
       setSaving(false);
     }
   };
+
+  const showStepsSection = category === "project" || subTasks.length > 0;
 
   return (
     <Modal
@@ -190,8 +262,23 @@ export function TodoModal({
               ))}
             </Select>
           </Field>
+
+          <Field label="Exam">
+            <Select
+              value={examId}
+              onChange={(event) => handleExamChange(event.target.value)}
+            >
+              <option value="">None</option>
+              {exams.map((exam) => (
+                <option key={exam._id} value={exam._id}>
+                  {exam.title} ({formatShortDate(exam.date)})
+                </option>
+              ))}
+            </Select>
+          </Field>
+
           {events.length > 0 && (
-            <Field label="Link class">
+            <Field label="Link class" className="sm:col-span-2">
               <Select
                 value={linkedEventId}
                 onChange={(event) => setLinkedEventId(event.target.value)}
@@ -209,14 +296,25 @@ export function TodoModal({
         </div>
 
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-          <Field label="Due date">
-            <input
-              type="date"
-              value={dueDate}
-              onChange={(event) => setDueDate(event.target.value)}
-              className={inputClassName}
-            />
-          </Field>
+          <div>
+            <Field label="Due date">
+              <input
+                type="date"
+                value={dueDate}
+                onChange={(event) => setDueDate(event.target.value)}
+                className={inputClassName}
+              />
+            </Field>
+            {selectedExam && dueDate !== selectedExam.date && (
+              <button
+                type="button"
+                onClick={() => setDueDate(selectedExam.date)}
+                className="mt-1.5 rounded-lg bg-lavender-50 px-2 py-1 text-[10px] font-bold text-lavender-600 transition-colors hover:bg-lavender-100"
+              >
+                Use exam date ({formatShortDate(selectedExam.date)})
+              </button>
+            )}
+          </div>
           <div>
             <Field
               label="Estimate"
@@ -263,64 +361,165 @@ export function TodoModal({
           </div>
         </div>
 
-        {category === "project" && (
+        {showStepsSection && (
           <div className="space-y-3 rounded-xl border border-rose-100 bg-rose-50/40 p-3.5">
-            <p className="text-[10px] font-bold uppercase tracking-wider text-rose-500">
-              Steps
-            </p>
+            <div className="flex items-center justify-between">
+              <p className="text-[10px] font-bold uppercase tracking-wider text-rose-500">
+                Steps
+              </p>
+              {category !== "project" && subTasks.length > 0 && (
+                <span className="text-[10px] font-medium text-stone-400">
+                  Preserved on save
+                </span>
+              )}
+            </div>
+
             {subTasks.length > 0 && (
               <div className="space-y-1.5">
-                {subTasks.map((subTask) => (
+                {subTasks.map((subTask, index) => (
                   <div
                     key={subTask.id}
-                    className="flex items-center gap-2 rounded-lg border border-rose-100 bg-white px-3 py-2"
+                    className="space-y-1.5 rounded-lg border border-rose-100 bg-white p-2"
                   >
-                    <span
-                      className={`flex-1 text-sm font-medium ${
-                        subTask.done
-                          ? "text-stone-400 line-through"
-                          : "text-stone-700"
-                      }`}
-                    >
-                      {subTask.title}
-                    </span>
-                    <IconButton
-                      label={`Remove ${subTask.title}`}
-                      onClick={() =>
-                        setSubTasks((prev) =>
-                          prev.filter((st) => st.id !== subTask.id),
-                        )
-                      }
-                    >
-                      <TrashIcon className="h-3.5 w-3.5" />
-                    </IconButton>
+                    <div className="flex items-center gap-1.5">
+                      <div className="flex flex-col">
+                        <button
+                          type="button"
+                          onClick={() => moveSubTask(index, -1)}
+                          disabled={index === 0}
+                          aria-label={`Move ${subTask.title} up`}
+                          className="text-[10px] leading-none text-stone-300 hover:text-stone-600 disabled:opacity-25"
+                        >
+                          ▲
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => moveSubTask(index, 1)}
+                          disabled={index === subTasks.length - 1}
+                          aria-label={`Move ${subTask.title} down`}
+                          className="text-[10px] leading-none text-stone-300 hover:text-stone-600 disabled:opacity-25"
+                        >
+                          ▼
+                        </button>
+                      </div>
+                      <input
+                        type="text"
+                        value={subTask.title}
+                        onChange={(e) =>
+                          patchLocalSubTask(subTask.id, { title: e.target.value })
+                        }
+                        aria-label="Step title"
+                        className={`min-w-0 flex-1 rounded-lg border border-cream-200 px-2 py-1 text-xs font-semibold focus:border-rose-300 focus:outline-none focus:ring-1 focus:ring-rose-300 ${
+                          subTask.done
+                            ? "text-stone-400 line-through"
+                            : "text-stone-700"
+                        }`}
+                      />
+                      <IconButton
+                        label={`Remove ${subTask.title}`}
+                        onClick={() =>
+                          setSubTasks((prev) =>
+                            prev.filter((st) => st.id !== subTask.id),
+                          )
+                        }
+                      >
+                        <TrashIcon className="h-3.5 w-3.5" />
+                      </IconButton>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2 pl-5">
+                      <label className="flex items-center gap-1 text-[10px] font-bold text-stone-400">
+                        <span>Est</span>
+                        <input
+                          type="number"
+                          min={0}
+                          step={5}
+                          value={subTask.estimateMinutes ?? ""}
+                          onChange={(e) => {
+                            const val = e.target.value.trim();
+                            const n = Number(val);
+                            patchLocalSubTask(subTask.id, {
+                              estimateMinutes:
+                                val && Number.isFinite(n) && n > 0
+                                  ? Math.round(n)
+                                  : undefined,
+                            });
+                          }}
+                          placeholder="min"
+                          aria-label={`Estimate in minutes for ${subTask.title}`}
+                          className="w-16 rounded-md border border-cream-200 px-1.5 py-0.5 text-[11px] font-semibold text-stone-600 focus:border-rose-300 focus:outline-none"
+                        />
+                        <span>m</span>
+                      </label>
+                      <label className="flex items-center gap-1 text-[10px] font-bold text-stone-400">
+                        <span>Plan</span>
+                        <input
+                          type="date"
+                          value={subTask.plannedDate ?? ""}
+                          onChange={(e) =>
+                            patchLocalSubTask(subTask.id, {
+                              plannedDate: e.target.value || undefined,
+                            })
+                          }
+                          aria-label={`Planned date for ${subTask.title}`}
+                          className="rounded-md border border-cream-200 px-1.5 py-0.5 text-[11px] font-semibold text-stone-600 focus:border-rose-300 focus:outline-none"
+                        />
+                      </label>
+                    </div>
                   </div>
                 ))}
               </div>
             )}
-            <div className="flex gap-2">
-              <TextInput
-                value={newSubTask}
-                onChange={(event) => setNewSubTask(event.target.value)}
-                onKeyDown={(event) => {
-                  if (event.key === "Enter") {
-                    event.preventDefault();
-                    addSubTask();
-                  }
-                }}
-                placeholder="Add a step…"
-                className="flex-1"
-              />
-              <Button
-                variant="secondary"
-                onClick={addSubTask}
-                disabled={!newSubTask.trim()}
-              >
-                <PlusIcon className="h-3.5 w-3.5" />
-                Add
-              </Button>
+
+            <div className="space-y-1.5">
+              <div className="flex gap-2">
+                <TextInput
+                  value={newSubTask}
+                  onChange={(event) => setNewSubTask(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter") {
+                      event.preventDefault();
+                      addSubTask();
+                    }
+                  }}
+                  placeholder="Add a step…"
+                  className="flex-1"
+                />
+                <Button
+                  variant="secondary"
+                  onClick={addSubTask}
+                  disabled={!newSubTask.trim()}
+                >
+                  <PlusIcon className="h-3.5 w-3.5" />
+                  Add
+                </Button>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 pl-1">
+                <label className="flex items-center gap-1 text-[10px] font-bold text-stone-400">
+                  <span>Est</span>
+                  <input
+                    type="number"
+                    min={0}
+                    step={5}
+                    value={newSubTaskEst}
+                    onChange={(e) => setNewSubTaskEst(e.target.value)}
+                    placeholder="min"
+                    className="w-16 rounded-md border border-cream-200 bg-white px-1.5 py-0.5 text-[11px] font-semibold text-stone-600 focus:border-rose-300 focus:outline-none"
+                  />
+                  <span>m</span>
+                </label>
+                <label className="flex items-center gap-1 text-[10px] font-bold text-stone-400">
+                  <span>Plan</span>
+                  <input
+                    type="date"
+                    value={newSubTaskDate}
+                    onChange={(e) => setNewSubTaskDate(e.target.value)}
+                    className="rounded-md border border-cream-200 bg-white px-1.5 py-0.5 text-[11px] font-semibold text-stone-600 focus:border-rose-300 focus:outline-none"
+                  />
+                </label>
+              </div>
             </div>
-            {subTasks.length === 0 && (
+
+            {category === "project" && subTasks.length === 0 && (
               <div>
                 <div className="mb-1.5 flex items-center justify-between">
                   <span className="text-[10px] font-bold uppercase tracking-wider text-rose-500">

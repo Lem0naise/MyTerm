@@ -3,6 +3,18 @@ import { addDaysLocal, addMonthsLocal, getTodayLocal } from "./date";
 export interface SessionTaskRef {
   taskId?: string;
   taskName?: string;
+  subTaskId?: string;
+  subTaskName?: string;
+  notes?: string;
+}
+
+export interface SessionUpdatePatch {
+  notes?: string | null;
+  topic?: string;
+  taskId?: string | null;
+  taskName?: string | null;
+  subTaskId?: string | null;
+  subTaskName?: string | null;
 }
 
 export type AddSessionFn = (
@@ -11,7 +23,7 @@ export type AddSessionFn = (
   minutes: number,
   topic: string,
   task?: SessionTaskRef,
-) => Promise<unknown>;
+) => Promise<string | undefined>;
 
 export interface PomoSession {
   _id: string;
@@ -21,6 +33,9 @@ export interface PomoSession {
   topic: string;
   taskId?: string;
   taskName?: string;
+  subTaskId?: string;
+  subTaskName?: string;
+  notes?: string;
 }
 
 export interface PomoSettings {
@@ -36,6 +51,8 @@ export interface CycleBlock {
   taskId?: string;
   taskTopic?: string;
   taskName?: string;
+  subTaskId?: string;
+  subTaskName?: string;
 }
 
 export const DEFAULT_SETTINGS: PomoSettings = {
@@ -397,9 +414,10 @@ export function getDailyTotals(inRange: PomoSession[]): {
 export interface TaskSpent {
   minutes: number;
   sessions: PomoSession[];
+  bySubTask: Map<string, { minutes: number; sessions: PomoSession[] }>;
 }
 
-/** Aggregate saved work sessions per task (only explicitly linked sessions). */
+/** Aggregate saved work sessions per task (and per sub-task when linked). */
 export function aggregateTaskSpent(
   todos: { _id: string }[] | null | undefined,
   sessions: PomoSession[],
@@ -411,16 +429,28 @@ export function aggregateTaskSpent(
     if (isBreakSession(session)) continue;
     let entry = spent.get(session.taskId);
     if (!entry) {
-      entry = { minutes: 0, sessions: [] };
+      entry = { minutes: 0, sessions: [], bySubTask: new Map() };
       spent.set(session.taskId, entry);
     }
     entry.minutes += session.minutes;
     entry.sessions.push(session);
+    if (session.subTaskId) {
+      let subEntry = entry.bySubTask.get(session.subTaskId);
+      if (!subEntry) {
+        subEntry = { minutes: 0, sessions: [] };
+        entry.bySubTask.set(session.subTaskId, subEntry);
+      }
+      subEntry.minutes += session.minutes;
+      subEntry.sessions.push(session);
+    }
   }
+  const sortNewest = (a: PomoSession, b: PomoSession) =>
+    `${b.date} ${b.time}`.localeCompare(`${a.date} ${a.time}`);
   for (const entry of spent.values()) {
-    entry.sessions.sort((a, b) =>
-      `${b.date} ${b.time}`.localeCompare(`${a.date} ${a.time}`),
-    );
+    entry.sessions.sort(sortNewest);
+    for (const subEntry of entry.bySubTask.values()) {
+      subEntry.sessions.sort(sortNewest);
+    }
   }
   return spent;
 }

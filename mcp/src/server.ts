@@ -5,6 +5,7 @@ import { registerTimetableTools } from "./tools/timetable";
 import { registerTaskTools } from "./tools/tasks";
 import { registerModuleTools } from "./tools/modules";
 import { registerFocusTools } from "./tools/focus";
+import { registerPlanningTools } from "./tools/planning";
 import { registerResources } from "./resources";
 import { registerPrompts } from "./prompts";
 
@@ -19,6 +20,7 @@ export function createMyTermMcpServer(bridge: ConvexBridge): McpServer {
   registerTaskTools(server, bridge);
   registerModuleTools(server, bridge);
   registerFocusTools(server, bridge);
+  registerPlanningTools(server, bridge);
   registerResources(server, bridge);
   registerPrompts(server);
 

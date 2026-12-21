@@ -1,29 +1,40 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { usePlanning } from "../../data/usePlanning";
+import { useAggregatedSpent } from "../../data/usePomoSessions";
+import { useTimetableForDate } from "../../data/useTimetableEvents";
 import { useTodos } from "../../data/useTodos";
 import { useModules } from "../../data/useModules";
 import { useToast } from "../../data/toastContext";
 import { useTaskEditor } from "../tasks/taskModalsContext";
 import { useConfirm } from "../ui/confirmContext";
 import { useTodayLocal } from "../../hooks/useTodayLocal";
+import { sumTimetableMinutes } from "../../lib/timetableStatus";
 import {
   DEFAULT_FILTER,
+  computeBehindSchedule,
   filterPending,
   isFocusToday,
   normalizeFilter,
-  selectMyDay,
+  selectCarryOverEntries,
+  selectMyDayEntries,
   sortTodos,
   todoCounts,
+  type ExamCountdown,
   type FilterState,
+  type MyDayEntry,
 } from "../../lib/tasks";
 import type { BulkTodoEdit, Todo } from "../../lib/types";
 import { Button } from "../ui/Button";
 import { EmptyState, Spinner } from "../ui/Feedback";
 import { PageHeader, PageShell } from "../ui/PageShell";
 import { PlusIcon } from "../icons";
+import { BehindScheduleSection } from "./BehindScheduleSection";
 import { BulkActionBar } from "./BulkActionBar";
 import { CompletedSection } from "./CompletedSection";
+import { ExamCountdownBanner } from "./ExamCountdownBanner";
+import { RescheduleModal } from "./RescheduleModal";
 import { SortableTodoItem } from "./SortableTodoItem";
-import { MyDaySection, TaskGroups } from "./TaskGroups";
+import { MyDaySection, TaskGroups, type RowOptions } from "./TaskGroups";
 import { TaskToolbar } from "./TaskToolbar";
 
 const FILTER_KEY = "unitrack:filter";
@@ -44,18 +55,30 @@ export function TodosView({
   onStartPomo?: (task: import("../pomo/startForTask").StartableTask) => void;
 }) {
   const { todos, actions } = useTodos({ includeCompleted: true });
+  const { planning } = usePlanning();
+  const spent = useAggregatedSpent();
   const modules = useModules();
   const { push } = useToast();
   const confirm = useConfirm();
   const { openCreateTask, openEditTask, openTaskFocus } = useTaskEditor();
 
   const today = useTodayLocal();
+  const dayOfWeek = new Date(today + "T12:00:00").getDay();
+  const { events: todayEvents } = useTimetableForDate(today, dayOfWeek);
+  const classMinutesToday = useMemo(
+    () => sumTimetableMinutes(todayEvents ?? []),
+    [todayEvents],
+  );
   const [filter, setFilter] = useState<FilterState>(loadFilter);
   const [search, setSearch] = useState("");
   const [backlogOpen, setBacklogOpen] = useState(false);
   const [selectMode, setSelectMode] = useState(false);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [bulkDate, setBulkDate] = useState("");
+  const [rescheduleTarget, setRescheduleTarget] = useState<{
+    open: boolean;
+    taskId?: string;
+  }>({ open: false });
   const searchRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -87,22 +110,44 @@ export function TodosView({
     () => (todos ?? []).filter((todo) => !todo.completed),
     [todos],
   );
-  const counts = useMemo(() => todoCounts(todos, today), [todos, today]);
+  const counts = useMemo(
+    () => todoCounts(todos, today, planning.autoFillPlannedToMyDay),
+    [todos, today, planning.autoFillPlannedToMyDay],
+  );
   const filteredPending = useMemo(
     () => filterPending(todos ?? [], filter, today, search),
     [todos, filter, today, search],
   );
-  const myDay = useMemo(
-    () => selectMyDay(filteredPending, today),
-    [filteredPending, today],
+  const myDayEntries = useMemo(
+    () =>
+      selectMyDayEntries(
+        filteredPending,
+        today,
+        planning.autoFillPlannedToMyDay,
+      ),
+    [filteredPending, today, planning.autoFillPlannedToMyDay],
   );
+  const carryOverEntries = useMemo(
+    () => selectCarryOverEntries(pendingAll, today),
+    [pendingAll, today],
+  );
+  const behindSchedule = useMemo(
+    () => computeBehindSchedule(pendingAll, today),
+    [pendingAll, today],
+  );
+  // Only exclude standalone whole-task My Day items from backlog so parent
+  // projects with a few steps in My Day stay reachable in All tasks.
   const backlog = useMemo(() => {
-    const myDayIds = new Set(myDay.map((todo) => todo._id));
+    const myDayTaskIds = new Set(
+      myDayEntries
+        .filter((entry) => entry.kind === "task")
+        .map((entry) => entry.taskId),
+    );
     return sortTodos(
-      filteredPending.filter((todo) => !myDayIds.has(todo._id)),
+      filteredPending.filter((todo) => !myDayTaskIds.has(todo._id)),
       filter.sort,
     );
-  }, [filteredPending, myDay, filter.sort]);
+  }, [filteredPending, myDayEntries, filter.sort]);
   const done = useMemo(
     () =>
       (todos ?? [])
@@ -123,8 +168,12 @@ export function TodosView({
   }, [modules, pendingAll, filter.moduleFilter]);
 
   const visibleIds = useMemo(
-    () => new Set([...myDay, ...backlog].map((todo) => todo._id)),
-    [myDay, backlog],
+    () =>
+      new Set([
+        ...myDayEntries.map((entry) => entry.taskId),
+        ...backlog.map((todo) => todo._id),
+      ]),
+    [myDayEntries, backlog],
   );
   const visibleSelected = useMemo(() => {
     if (selected.size === 0) return selected;
@@ -151,7 +200,12 @@ export function TodosView({
 
   const selectAll = () => {
     setSelectMode(true);
-    setSelected(new Set([...myDay, ...backlog].map((todo) => todo._id)));
+    setSelected(
+      new Set([
+        ...myDayEntries.map((entry) => entry.taskId),
+        ...backlog.map((todo) => todo._id),
+      ]),
+    );
   };
 
   const applyToSelected = (fields: Omit<BulkTodoEdit, "id">) => {
@@ -175,9 +229,39 @@ export function TodosView({
   };
 
   const clearMyDay = () => {
-    if (myDay.length === 0) return;
-    void actions.bulkUpdate(myDay.map((todo) => ({ id: todo._id, focusDate: null })));
+    if (myDayEntries.length === 0) return;
+    const taskEdits = myDayEntries
+      .filter((entry) => entry.kind === "task")
+      .map((entry) => ({ id: entry.taskId, focusDate: null }));
+    if (taskEdits.length > 0) {
+      void actions.bulkUpdate(taskEdits);
+    }
+    for (const entry of myDayEntries) {
+      if (entry.kind === "subtask") {
+        void actions.setFocus(entry.taskId, undefined, {
+          subTaskId: entry.subTaskId,
+          dismissDate: today,
+        });
+      }
+    }
   };
+
+  const removeFromMyDay = (entry: MyDayEntry<Todo>) => {
+    if (entry.kind === "subtask") {
+      void actions.setFocus(entry.taskId, undefined, {
+        subTaskId: entry.subTaskId,
+        dismissDate: today,
+      });
+    } else {
+      void actions.setFocus(entry.taskId, undefined);
+    }
+  };
+
+  const toCarryOverRefs = (entries: MyDayEntry<Todo>[]) =>
+    entries.map((entry) => ({
+      id: entry.taskId,
+      subTaskId: entry.kind === "subtask" ? entry.subTaskId : undefined,
+    }));
 
   const completeTodo = (todo: Todo) => {
     void actions.complete(todo._id, true);
@@ -194,17 +278,16 @@ export function TodosView({
     if (ok) await actions.remove(todo._id);
   };
 
-  const renderRow = (
-    todo: Todo,
-    options: { isCatchup?: boolean; sortable?: boolean } = {},
-  ) => (
+  const renderRow = (todo: Todo, options: RowOptions = {}) => (
     <SortableTodoItem
       key={todo._id}
       todo={todo}
+      spent={spent}
       onOpen={() => openTaskFocus(todo)}
       onToggleDone={() => completeTodo(todo)}
       onEdit={() => openEditTask(todo)}
       onDelete={() => void deleteTodo(todo)}
+      dragHandleProps={options.dragHandleProps}
       isCatchup={options.isCatchup}
       isFocus={isFocusToday(todo, today)}
       onToggleFocus={() =>
@@ -240,9 +323,10 @@ export function TodosView({
   const noMatches =
     !noneAtAll &&
     pendingAll.length > 0 &&
-    myDay.length === 0 &&
+    myDayEntries.length === 0 &&
     backlog.length === 0;
-  const showBacklog = backlogOpen || myDay.length === 0 || isFiltering;
+  const showBacklog =
+    backlogOpen || myDayEntries.length === 0 || isFiltering;
 
   const clearFilters = () => {
     setSearch("");
@@ -252,6 +336,22 @@ export function TodosView({
       onlyHighPriority: false,
       onlyToday: false,
     }));
+  };
+
+  const handleSelectExam = (exam: ExamCountdown) => {
+    if (exam.moduleId) {
+      setFilter((prev) => ({
+        ...prev,
+        moduleFilter: prev.moduleFilter === exam.moduleId ? "all" : exam.moduleId!,
+      }));
+      return;
+    }
+    const linkedProjects = pendingAll.filter(
+      (todo) => todo.category === "project" && todo.examId === exam.examId,
+    );
+    if (linkedProjects.length > 0) {
+      openTaskFocus(linkedProjects[0]);
+    }
   };
 
   return (
@@ -308,23 +408,89 @@ export function TodosView({
       {todos === undefined ? (
         <Spinner />
       ) : noneAtAll ? (
-        <EmptyState
-          icon={
-            <svg className="h-14 w-14 text-mint-300" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1}>
-              <path strokeLinecap="round" strokeLinejoin="round" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z" />
-            </svg>
-          }
-          title="No tasks yet"
-          message="Press N or use New to add your first task."
-        />
+        <>
+          <ExamCountdownBanner
+            today={today}
+            onSelectExam={handleSelectExam}
+            className="mb-4"
+          />
+          <EmptyState
+            icon={
+              <svg className="h-14 w-14 text-mint-300" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1}>
+                <path strokeLinecap="round" strokeLinejoin="round" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z" />
+              </svg>
+            }
+            title="No tasks yet"
+            message="Press N or use New to add your first task."
+          />
+        </>
       ) : (
         <>
-          <MyDaySection
-            items={myDay}
+          <ExamCountdownBanner
             today={today}
+            onSelectExam={handleSelectExam}
+            className="mb-4"
+          />
+          <MyDaySection
+            entries={myDayEntries}
+            carryOver={carryOverEntries}
+            spent={spent}
+            today={today}
+            classMinutesToday={classMinutesToday}
             renderRow={renderRow}
             onReorder={(updates) => void actions.reorderFocus(updates)}
             onClear={clearMyDay}
+            onOpenTask={openTaskFocus}
+            onToggleTaskDone={completeTodo}
+            onToggleSubTaskDone={(todo, subTaskId, nextDone) =>
+              void actions.patchSubTask(todo._id, subTaskId, { done: nextDone })
+            }
+            onRemoveFromMyDay={removeFromMyDay}
+            onStartPomo={onStartPomo}
+            onCarryOverMoveAll={() =>
+              void actions.carryOverFocus(
+                "move_to_today",
+                today,
+                toCarryOverRefs(carryOverEntries),
+              )
+            }
+            onCarryOverDismissAll={() =>
+              void actions.carryOverFocus(
+                "dismiss",
+                today,
+                toCarryOverRefs(carryOverEntries),
+              )
+            }
+            onCarryOverMoveItem={(entry) =>
+              void actions.carryOverFocus(
+                "move_to_today",
+                today,
+                toCarryOverRefs([entry]),
+              )
+            }
+            onCarryOverDismissItem={(entry) =>
+              void actions.carryOverFocus(
+                "dismiss",
+                today,
+                toCarryOverRefs([entry]),
+              )
+            }
+          />
+
+          <BehindScheduleSection
+            summary={behindSchedule}
+            todos={pendingAll}
+            today={today}
+            onOpenTodo={openTaskFocus}
+            onToggleSubTaskDone={(todoId, subTaskId) =>
+              void actions.patchSubTask(todoId, subTaskId, { done: true })
+            }
+            onAddSubTaskToMyDay={(todoId, subTaskId) =>
+              void actions.setFocus(todoId, today, { subTaskId })
+            }
+            onReschedule={(taskId) =>
+              setRescheduleTarget({ open: true, taskId })
+            }
           />
 
           {noMatches && (
@@ -341,10 +507,10 @@ export function TodosView({
             />
           )}
 
-          {(backlog.length > 0 || myDay.length > 0) && (
+          {(backlog.length > 0 || myDayEntries.length > 0) && (
             <div>
               <div className="flex items-center gap-2">
-                {myDay.length > 0 ? (
+                {myDayEntries.length > 0 ? (
                   <button
                     type="button"
                     onClick={() => setBacklogOpen((open) => !open)}
@@ -416,6 +582,14 @@ export function TodosView({
           onApply={applyToSelected}
           onDelete={() => void deleteSelected()}
           onExit={exitSelect}
+        />
+      )}
+
+      {rescheduleTarget.open && (
+        <RescheduleModal
+          initialTaskId={rescheduleTarget.taskId}
+          today={today}
+          onClose={() => setRescheduleTarget({ open: false })}
         />
       )}
     </PageShell>

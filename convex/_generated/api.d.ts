@@ -9,6 +9,7 @@
  */
 
 import type * as auth from "../auth.js";
+import type * as exams from "../exams.js";
 import type * as http from "../http.js";
 import type * as icsImport from "../icsImport.js";
 import type * as icsImportInternal from "../icsImportInternal.js";
@@ -19,10 +20,12 @@ import type * as lib_dates from "../lib/dates.js";
 import type * as lib_focusStats from "../lib/focusStats.js";
 import type * as lib_ics from "../lib/ics.js";
 import type * as lib_patterns from "../lib/patterns.js";
+import type * as lib_planning from "../lib/planning.js";
 import type * as mcpBridge from "../mcpBridge.js";
 import type * as moduleMatcher from "../moduleMatcher.js";
 import type * as modules from "../modules.js";
 import type * as occurrences from "../occurrences.js";
+import type * as planning from "../planning.js";
 import type * as pomo from "../pomo.js";
 import type * as timetable from "../timetable.js";
 import type * as todos from "../todos.js";
@@ -36,6 +39,7 @@ import type {
 
 declare const fullApi: ApiFromModules<{
   auth: typeof auth;
+  exams: typeof exams;
   http: typeof http;
   icsImport: typeof icsImport;
   icsImportInternal: typeof icsImportInternal;
@@ -46,10 +50,12 @@ declare const fullApi: ApiFromModules<{
   "lib/focusStats": typeof lib_focusStats;
   "lib/ics": typeof lib_ics;
   "lib/patterns": typeof lib_patterns;
+  "lib/planning": typeof lib_planning;
   mcpBridge: typeof mcpBridge;
   moduleMatcher: typeof moduleMatcher;
   modules: typeof modules;
   occurrences: typeof occurrences;
+  planning: typeof planning;
   pomo: typeof pomo;
   timetable: typeof timetable;
   todos: typeof todos;

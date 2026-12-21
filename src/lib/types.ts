@@ -6,7 +6,33 @@
 
 export type Category = "project" | "lecture_catchup" | "other";
 
-export type SubTask = { id: string; title: string; done: boolean };
+export type SubTaskLink = { label?: string; url: string };
+
+export type SubTask = {
+  id: string;
+  title: string;
+  done: boolean;
+  completedAt?: number;
+  estimateMinutes?: number;
+  plannedDate?: string;
+  focusDate?: string;
+  focusOrder?: number;
+  dismissedDate?: string;
+  notes?: string;
+  links?: SubTaskLink[];
+};
+
+/** `null` clears an optional field; `undefined` leaves it untouched. */
+export type SubTaskPatch = {
+  title?: string;
+  done?: boolean;
+  estimateMinutes?: number | null;
+  plannedDate?: string | null;
+  focusDate?: string | null;
+  dismissedDate?: string | null;
+  notes?: string | null;
+  links?: SubTaskLink[] | null;
+};
 
 export type Todo = {
   _id: string;
@@ -28,6 +54,9 @@ export type Todo = {
   manualOrder?: number;
   moduleId?: string;
   moduleName?: string;
+  examId?: string;
+  examTitle?: string;
+  examDate?: string;
   focusDate?: string;
   focusOrder?: number;
   snoozedUntil?: string;
@@ -38,6 +67,64 @@ export type Module = {
   name: string;
   patterns: string[];
   color?: string;
+};
+
+export type Exam = {
+  _id: string;
+  moduleId?: string;
+  moduleName?: string;
+  moduleColor?: string;
+  title: string;
+  date: string;
+  time?: string;
+  location?: string;
+  notes?: string;
+  createdAt: number;
+};
+
+export type ExamInput = {
+  title: string;
+  date: string;
+  time?: string;
+  location?: string;
+  notes?: string;
+  moduleId?: string;
+};
+
+/** `null` clears an optional field; `undefined` leaves it untouched. */
+export type ExamPatch = {
+  title?: string;
+  date?: string;
+  time?: string | null;
+  location?: string | null;
+  notes?: string | null;
+  moduleId?: string | null;
+};
+
+export type BlockedRange = {
+  id: string;
+  startDate: string;
+  endDate: string;
+  label: string;
+};
+
+export type DailyBudgetEntry = {
+  date: string;
+  minutes: number;
+};
+
+export type PlanningSettings = {
+  defaultDailyBudgetMinutes: number | null;
+  dailyBudgets: DailyBudgetEntry[];
+  blockedRanges: BlockedRange[];
+  autoFillPlannedToMyDay: boolean;
+};
+
+export type PlanningPatch = {
+  defaultDailyBudgetMinutes?: number | null;
+  dailyBudgets?: DailyBudgetEntry[];
+  blockedRanges?: BlockedRange[];
+  autoFillPlannedToMyDay?: boolean;
 };
 
 export type OccurrenceStatus = "pending" | "done" | "todo" | "skipped";
@@ -55,6 +142,7 @@ export type LinkedTodo = {
   estimateMinutes?: number;
   linkedEventId?: string;
   moduleId?: string;
+  examId?: string;
   focusDate?: string;
   snoozedUntil?: string;
 };
@@ -97,6 +185,7 @@ export type TodoInput = {
   estimateMinutes?: number;
   linkedEventId?: string;
   moduleId?: string;
+  examId?: string;
   focusDate?: string;
   snoozedUntil?: string;
 };
@@ -113,6 +202,7 @@ export type TodoPatch = {
   estimateMinutes?: number | null;
   linkedEventId?: string | null;
   moduleId?: string | null;
+  examId?: string | null;
   focusDate?: string | null;
   snoozedUntil?: string | null;
 };

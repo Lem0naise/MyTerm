@@ -18,7 +18,7 @@ describe("MyTerm MCP server", () => {
     };
 
     const tools = Object.keys(server._registeredTools);
-    expect(tools.length).toBe(41);
+    expect(tools.length).toBe(50);
     expect(tools).toContain("get_daily_briefing");
     expect(tools).toContain("get_timetable_day");
     expect(tools).toContain("get_timetable_range");
@@ -30,7 +30,16 @@ describe("MyTerm MCP server", () => {
     expect(tools).toContain("bulk_triage_tasks");
     expect(tools).toContain("get_focus_stats");
     expect(tools).toContain("get_task_focus_summary");
+    expect(tools).toContain("update_focus_session");
     expect(tools).toContain("import_ical_feed");
+    expect(tools).toContain("list_exams");
+    expect(tools).toContain("create_exam");
+    expect(tools).toContain("update_exam");
+    expect(tools).toContain("delete_exam");
+    expect(tools).toContain("get_planning_settings");
+    expect(tools).toContain("update_planning_settings");
+    expect(tools).toContain("reschedule_subtasks");
+    expect(tools).toContain("carry_over_my_day");
 
     const resources = Object.keys(server._registeredResources);
     expect(resources).toEqual([
@@ -38,6 +47,8 @@ describe("MyTerm MCP server", () => {
       "myterm://modules",
       "myterm://tasks/active",
       "myterm://feeds",
+      "myterm://exams",
+      "myterm://planning",
     ]);
 
     const prompts = Object.keys(server._registeredPrompts);
@@ -150,7 +161,7 @@ describe("MyTerm MCP server", () => {
 
     const listed = await rpc("tools/list");
     const tools = listed.result?.tools as { name: string }[];
-    expect(tools.length).toBe(41);
+    expect(tools.length).toBe(50);
 
     const called = await rpc("tools/call", {
       name: "get_daily_briefing",
@@ -167,7 +178,7 @@ describe("MyTerm MCP server", () => {
     });
 
     const resources = await rpc("resources/list");
-    expect((resources.result?.resources as unknown[]).length).toBe(4);
+    expect((resources.result?.resources as unknown[]).length).toBe(6);
 
     const prompts = await rpc("prompts/list");
     expect((prompts.result?.prompts as unknown[]).length).toBe(3);

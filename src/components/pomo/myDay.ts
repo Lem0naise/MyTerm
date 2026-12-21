@@ -6,19 +6,35 @@ export interface MyDayTask {
   _id: string;
   title: string;
   moduleName?: string;
+  subTaskId?: string;
+  subTaskName?: string;
+  key?: string;
+  estimateMinutes?: number;
+  spentMinutes?: number;
+  autoFilled?: boolean;
 }
 
-/** Map a taskId to the work-slot labels ("W1", "W2") it is assigned to. */
+/** Stable slot/lookup key for a task or sub-task inside My Day & cycle plans. */
+export function myDaySlotKey(
+  taskId?: string,
+  subTaskId?: string,
+): string | undefined {
+  if (!taskId) return undefined;
+  return subTaskId ? `${taskId}::${subTaskId}` : taskId;
+}
+
+/** Map a task (or task::subTask) key to the work-slot labels ("W1", "W2") it is assigned to. */
 export function assignedSlotLabels(
-  slots: readonly { type: string; taskId?: string }[],
+  slots: readonly { type: string; taskId?: string; subTaskId?: string }[],
 ): Record<string, string[]> {
   const labels: Record<string, string[]> = {};
   let workCount = 0;
   for (const slot of slots) {
     if (slot.type !== "work") continue;
     workCount++;
-    if (!slot.taskId) continue;
-    (labels[slot.taskId] ??= []).push(`W${workCount}`);
+    const key = myDaySlotKey(slot.taskId, slot.subTaskId);
+    if (!key) continue;
+    (labels[key] ??= []).push(`W${workCount}`);
   }
   return labels;
 }

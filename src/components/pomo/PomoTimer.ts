@@ -7,6 +7,8 @@ export interface TimerPhase {
   taskId?: string;
   taskTopic?: string;
   taskName?: string;
+  subTaskId?: string;
+  subTaskName?: string;
 }
 
 export class PomoTimer {
@@ -19,6 +21,8 @@ export class PomoTimer {
   topic = "";
   taskName = "";
   taskId?: string;
+  subTaskId?: string;
+  subTaskName?: string;
   isRunning = false;
   isPaused = false;
   pausedTime: Date | null = null;
@@ -65,6 +69,8 @@ export class PomoTimer {
           taskId: block.taskId,
           taskTopic: block.taskTopic,
           taskName: block.taskName,
+          subTaskId: block.subTaskId,
+          subTaskName: block.subTaskName,
         };
       }
       return {
@@ -90,13 +96,21 @@ export class PomoTimer {
     this.startNextPhase();
   }
 
-  initStopwatch(topic: string, taskName = "", taskId?: string) {
+  initStopwatch(
+    topic: string,
+    taskName = "",
+    taskId?: string,
+    subTaskId?: string,
+    subTaskName?: string,
+  ) {
     this.reset();
     this.mode = "stopwatch";
     this.subMode = "work";
     this.topic = topic;
     this.taskName = taskName;
     this.taskId = taskId;
+    this.subTaskId = subTaskId;
+    this.subTaskName = subTaskName;
     this.startTime = new Date();
     this.isRunning = true;
   }
@@ -107,6 +121,8 @@ export class PomoTimer {
     this.topic = "Break";
     this.taskName = "";
     this.taskId = undefined;
+    this.subTaskId = undefined;
+    this.subTaskName = undefined;
     this.startTime = new Date();
     this.isRunning = true;
   }
@@ -119,6 +135,8 @@ export class PomoTimer {
     this.topic = "";
     this.taskName = "";
     this.taskId = undefined;
+    this.subTaskId = undefined;
+    this.subTaskName = undefined;
     this.isRunning = false;
     this.isPaused = false;
     this.pausedTime = null;
@@ -133,6 +151,9 @@ export class PomoTimer {
     this.duration = phase.duration;
     this.topic = phase.taskTopic || "";
     this.taskName = phase.taskName || "";
+    this.taskId = phase.taskId;
+    this.subTaskId = phase.subTaskId;
+    this.subTaskName = phase.subTaskName;
     this.startTime = new Date();
     this.endTime = new Date(
       this.startTime.getTime() + this.duration * 60 * 1000,
@@ -298,6 +319,8 @@ export class PomoTimer {
     taskTopic: string,
     taskName: string,
     taskId?: string,
+    subTaskId?: string,
+    subTaskName?: string,
   ): boolean {
     if (idx <= this.currentPhaseIndex || idx >= this.cyclePhases.length) return false;
     const phase = this.cyclePhases[idx];
@@ -305,6 +328,8 @@ export class PomoTimer {
     phase.taskId = taskId || undefined;
     phase.taskTopic = taskTopic;
     phase.taskName = taskName;
+    phase.subTaskId = subTaskId || undefined;
+    phase.subTaskName = subTaskName || undefined;
     return true;
   }
 
@@ -354,6 +379,8 @@ export class PomoTimer {
     taskTopic?: string,
     taskName?: string,
     taskId?: string,
+    subTaskId?: string,
+    subTaskName?: string,
   ) {
     let workCount = 0;
     for (const p of this.cyclePhases) {
@@ -366,6 +393,8 @@ export class PomoTimer {
       taskId: type === "work" ? taskId : undefined,
       taskTopic: type === "work" ? taskTopic : undefined,
       taskName: type === "work" ? taskName : undefined,
+      subTaskId: type === "work" ? subTaskId : undefined,
+      subTaskName: type === "work" ? subTaskName : undefined,
     };
     this.cyclePhases.push(phase);
   }
@@ -375,7 +404,13 @@ export class PomoTimer {
    * phase. Mirrors `addTaskToCycle` from the setup builder.
    */
   addFutureTaskPhase(
-    task: { _id: string; title: string; moduleName?: string },
+    task: {
+      _id: string;
+      title: string;
+      moduleName?: string;
+      subTaskId?: string;
+      subTaskName?: string;
+    },
     workMinutes: number,
   ) {
     const topic = task.moduleName || task.title;
@@ -390,10 +425,20 @@ export class PomoTimer {
         phase.taskId = task._id;
         phase.taskTopic = topic;
         phase.taskName = task.title;
+        phase.subTaskId = task.subTaskId;
+        phase.subTaskName = task.subTaskName;
         return;
       }
     }
-    this.appendPhase("work", workMinutes, topic, task.title, task._id);
+    this.appendPhase(
+      "work",
+      workMinutes,
+      topic,
+      task.title,
+      task._id,
+      task.subTaskId,
+      task.subTaskName,
+    );
   }
 
   /** Remove a future phase by index */

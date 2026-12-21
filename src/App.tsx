@@ -60,6 +60,9 @@ import {
   subscribeToTimerChanges,
   notifyTimerChange,
   useTimerTick,
+  setLastSavedSession,
+  attachLastSavedSessionId,
+  type LastSavedSession,
 } from "./components/pomo/timerState";
 import { startPomoForTask, type StartableTask } from "./components/pomo/startForTask";
 import { initTimerLeadership, isTimerOwner } from "./components/pomo/timerLeader";
@@ -256,6 +259,8 @@ function MainAppBody({
           key.startsWith("unitrack:todos:") ||
           key === "unitrack:pomo:sessions" ||
           key === "unitrack:modules" ||
+          key === "unitrack:exams" ||
+          key === "unitrack:planning" ||
           key.startsWith("unitrack:timetable:")
         ) {
           localStorage.removeItem(key);
@@ -322,14 +327,32 @@ function MainAppBody({
               ? timer.endTime
               : new Date();
           const topic = timer.topic || timer.taskName || "Work";
+          const taskId = timer.phase?.taskId;
+          const taskName = timer.phase?.taskName ?? timer.taskName;
+          const subTaskId = timer.phase?.subTaskId;
+          const subTaskName = timer.phase?.subTaskName;
+          const minutes = timer.duration;
+          const savedEntry: LastSavedSession = {
+            sessionId: undefined,
+            taskId,
+            subTaskId,
+            taskName: taskName || undefined,
+            subTaskName,
+            topic,
+            minutes,
+            completedAt: completedAt.getTime(),
+          };
+          setLastSavedSession(savedEntry);
           void addSession(
             formatLocalYmd(completedAt),
             completedAt.toTimeString().split(" ")[0],
-            timer.duration,
+            minutes,
             topic,
-            { taskId: timer.phase?.taskId, taskName: timer.taskName },
-          );
-          timer.addWorkMinutes(timer.duration);
+            { taskId, taskName, subTaskId, subTaskName },
+          ).then((sessionId) => {
+            if (sessionId) attachLastSavedSessionId(savedEntry, sessionId);
+          });
+          timer.addWorkMinutes(minutes);
         }
         timer.enterSplash();
         notifyPhaseComplete(

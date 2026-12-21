@@ -61,3 +61,29 @@ export function eventTimeState(
   }
   return startTime <= currentTime ? "past" : "upcoming";
 }
+
+const HHMM_RE = /^(\d{2}):(\d{2})$/;
+
+function parseMinutesOfDay(time: string): number | null {
+  const match = HHMM_RE.exec(time.trim());
+  if (!match) return null;
+  const hours = Number(match[1]);
+  const minutes = Number(match[2]);
+  if (hours < 0 || hours > 23 || minutes < 0 || minutes > 59) return null;
+  return hours * 60 + minutes;
+}
+
+/** Sums scheduled durations (in minutes) for events with valid HH:MM start/end where end > start. */
+export function sumTimetableMinutes(
+  events: { startTime: string; endTime?: string }[],
+): number {
+  let total = 0;
+  for (const event of events) {
+    if (!event.endTime) continue;
+    const start = parseMinutesOfDay(event.startTime);
+    const end = parseMinutesOfDay(event.endTime);
+    if (start === null || end === null || end <= start) continue;
+    total += end - start;
+  }
+  return total;
+}
