@@ -21,10 +21,10 @@ import {
   useDialogFocusTrap,
   useTopmostDialog,
 } from "../../hooks/useTopmostDialog";
+import { safeLinkUrl } from "../../lib/linkify";
 import { Linkify } from "../ui/Linkify";
 import { RescheduleModal } from "./RescheduleModal";
 import {
-  CaretIcon,
   CheckIcon,
   ClockIcon,
   CloseIcon,
@@ -41,16 +41,6 @@ const actionClass =
   "flex items-center gap-1.5 px-3 py-2 rounded-xl text-[10px] font-bold uppercase tracking-wider transition-colors";
 
 const SUBTASK_EST_PRESETS = [25, 45, 60, 90, 120];
-
-function safeLinkUrl(url: string): string | null {
-  const trimmed = url.trim();
-  if (!trimmed) return null;
-  if (/^https?:\/\//i.test(trimmed)) return trimmed;
-  if (/^[a-z0-9.-]+\.[a-z]{2,}(\/.*)?$/i.test(trimmed)) {
-    return `https://${trimmed}`;
-  }
-  return null;
-}
 
 export function TaskFocusModal({
   todo,
@@ -89,7 +79,12 @@ export function TaskFocusModal({
   onSubTaskToggle: (subTaskId: string) => void;
   onPatchSubTask?: (subTaskId: string, patch: SubTaskPatch) => void;
   onToggleSubTaskFocus?: (subTask: SubTask) => void;
-  onAddSubTask?: (title: string, estimateMinutes?: number, plannedDate?: string) => void;
+  onAddSubTask?: (
+    title: string,
+    estimateMinutes?: number,
+    plannedDate?: string,
+    links?: SubTaskLink[],
+  ) => void;
   onReorderSubTasks?: (nextSubTasks: SubTask[]) => void;
   onUpdateSession?: (id: string, patch: SessionUpdatePatch) => Promise<void> | void;
   onProgressChange: (value: number) => void;
@@ -102,6 +97,9 @@ export function TaskFocusModal({
   const [newStepTitle, setNewStepTitle] = useState("");
   const [newStepEst, setNewStepEst] = useState("");
   const [newStepDate, setNewStepDate] = useState("");
+  const [showNewStepLink, setShowNewStepLink] = useState(false);
+  const [newStepLinkLabel, setNewStepLinkLabel] = useState("");
+  const [newStepLinkUrl, setNewStepLinkUrl] = useState("");
   const [showAllSessions, setShowAllSessions] = useState(false);
   const [showReschedule, setShowReschedule] = useState(false);
   const panelRef = useRef<HTMLDivElement>(null);
@@ -136,14 +134,23 @@ export function TaskFocusModal({
     const trimmed = newStepTitle.trim();
     if (!trimmed || !onAddSubTask) return;
     const est = Number(newStepEst);
+    const linkUrl = newStepLinkUrl.trim();
+    const linkLabel = newStepLinkLabel.trim();
+    const links: SubTaskLink[] | undefined = linkUrl
+      ? [linkLabel ? { label: linkLabel, url: linkUrl } : { url: linkUrl }]
+      : undefined;
     onAddSubTask(
       trimmed,
       newStepEst.trim() && Number.isFinite(est) && est > 0 ? est : undefined,
       newStepDate || undefined,
+      links,
     );
     setNewStepTitle("");
     setNewStepEst("");
     setNewStepDate("");
+    setNewStepLinkLabel("");
+    setNewStepLinkUrl("");
+    setShowNewStepLink(false);
   };
 
   const handleMoveSubTask = (index: number, dir: -1 | 1) => {
@@ -573,7 +580,40 @@ export function TaskFocusModal({
                         className="rounded-md border border-cream-200 bg-white px-1.5 py-0.5 text-[11px] font-semibold text-stone-600 focus:border-rose-300 focus:outline-none"
                       />
                     </label>
+                    <button
+                      type="button"
+                      onClick={() => setShowNewStepLink((open) => !open)}
+                      aria-expanded={showNewStepLink}
+                      className={`inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[10px] font-bold transition-colors ${
+                        showNewStepLink || newStepLinkUrl.trim()
+                          ? "border-lavender-300 bg-lavender-100 text-lavender-600"
+                          : "border-lavender-200/70 bg-lavender-50 text-lavender-600 hover:bg-lavender-100"
+                      }`}
+                    >
+                      <ExternalLinkIcon className="h-2.5 w-2.5" />
+                      <span>{showNewStepLink ? "Hide link" : "+ Link"}</span>
+                    </button>
                   </div>
+                  {showNewStepLink && (
+                    <div className="flex flex-wrap gap-1.5 pt-0.5">
+                      <input
+                        type="text"
+                        value={newStepLinkLabel}
+                        onChange={(e) => setNewStepLinkLabel(e.target.value)}
+                        placeholder="Label (optional)"
+                        aria-label="New step link label"
+                        className="w-28 rounded-md border border-cream-200 bg-white px-2 py-1 text-[11px] font-medium text-stone-700 placeholder-stone-300 focus:border-lavender-300 focus:outline-none"
+                      />
+                      <input
+                        type="text"
+                        value={newStepLinkUrl}
+                        onChange={(e) => setNewStepLinkUrl(e.target.value)}
+                        placeholder="https://…"
+                        aria-label="New step link URL"
+                        className="min-w-[140px] flex-1 rounded-md border border-cream-200 bg-white px-2 py-1 text-[11px] font-medium text-stone-700 placeholder-stone-300 focus:border-lavender-300 focus:outline-none"
+                      />
+                    </div>
+                  )}
                 </form>
               )}
             </section>
@@ -842,7 +882,7 @@ function SubTaskWorkspaceRow({
           : "border-cream-200 bg-white/90 hover:border-rose-100"
       }`}
     >
-      <div className="flex items-start gap-2 px-3 py-2">
+      <div className="flex flex-wrap items-start gap-2 px-3 py-2 sm:flex-nowrap">
         <button
           type="button"
           onClick={onToggleDone}
@@ -860,15 +900,39 @@ function SubTaskWorkspaceRow({
           {subTask.done && <CheckIcon className="h-3 w-3 text-white" />}
         </button>
 
-        <div className="min-w-0 flex-1">
+        <div
+          onClick={
+            onSavePatch
+              ? (e) => {
+                  const target = e.target as HTMLElement;
+                  if (target.closest("a, button, input, textarea, select")) return;
+                  handleOpenToggle();
+                }
+              : undefined
+          }
+          className={`min-w-[10rem] flex-1 ${onSavePatch ? "cursor-pointer" : ""}`}
+        >
           <div className="flex flex-wrap items-center gap-1.5">
-            <span
-              className={`text-sm font-semibold ${
-                subTask.done ? "text-stone-400 line-through" : "text-stone-700"
-              }`}
-            >
-              {subTask.title}
-            </span>
+            {onSavePatch ? (
+              <button
+                type="button"
+                onClick={handleOpenToggle}
+                aria-expanded={expanded}
+                className={`text-left text-sm font-semibold transition-colors hover:text-lavender-600 ${
+                  subTask.done ? "text-stone-400 line-through" : "text-stone-700"
+                }`}
+              >
+                {subTask.title}
+              </button>
+            ) : (
+              <span
+                className={`text-sm font-semibold ${
+                  subTask.done ? "text-stone-400 line-through" : "text-stone-700"
+                }`}
+              >
+                {subTask.title}
+              </span>
+            )}
             {hasEffort && (
               <span
                 className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${
@@ -931,7 +995,7 @@ function SubTaskWorkspaceRow({
           )}
         </div>
 
-        <div className="flex flex-shrink-0 items-center gap-0.5">
+        <div className="ml-auto flex flex-shrink-0 items-center gap-1">
           {onToggleFocus && !subTask.done && (
             <button
               type="button"
@@ -942,13 +1006,15 @@ function SubTaskWorkspaceRow({
                   ? `Remove ${subTask.title} from My Day`
                   : `Add ${subTask.title} to My Day`
               }
-              className={`rounded-lg p-1.5 transition-colors ${
+              aria-pressed={inMyDay}
+              className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-bold transition-colors ${
                 inMyDay
-                  ? "bg-amber-100 text-amber-600 hover:bg-amber-200"
-                  : "text-stone-300 hover:bg-amber-50 hover:text-amber-500"
+                  ? "border-amber-300 bg-amber-100 text-amber-700 hover:bg-amber-200/80"
+                  : "border-amber-200/90 bg-amber-50/80 text-amber-700 hover:border-amber-300 hover:bg-amber-100"
               }`}
             >
-              <SunIcon filled={inMyDay} className="h-3.5 w-3.5" />
+              <SunIcon filled={inMyDay} className="h-3.5 w-3.5 text-amber-500" />
+              <span>My Day</span>
             </button>
           )}
           {onStartPomo && !subTask.done && (
@@ -957,7 +1023,7 @@ function SubTaskWorkspaceRow({
               onClick={onStartPomo}
               title="Start focus for this step"
               aria-label={`Start focus for ${subTask.title}`}
-              className="rounded-lg p-1.5 text-stone-300 transition-colors hover:bg-rose-50 hover:text-rose-500"
+              className="rounded-lg border border-rose-200/70 bg-rose-50/80 p-1.5 text-rose-500 transition-colors hover:bg-rose-100 hover:text-rose-600"
             >
               <PlayIcon className="h-3.5 w-3.5" />
             </button>
@@ -969,7 +1035,7 @@ function SubTaskWorkspaceRow({
                 onClick={() => onMove(-1)}
                 disabled={index === 0}
                 aria-label={`Move ${subTask.title} up`}
-                className="text-[9px] leading-none text-stone-300 hover:text-stone-600 disabled:opacity-20"
+                className="text-[9px] leading-none text-stone-400 hover:text-stone-600 disabled:opacity-25"
               >
                 ▲
               </button>
@@ -978,7 +1044,7 @@ function SubTaskWorkspaceRow({
                 onClick={() => onMove(1)}
                 disabled={index === total - 1}
                 aria-label={`Move ${subTask.title} down`}
-                className="text-[9px] leading-none text-stone-300 hover:text-stone-600 disabled:opacity-20"
+                className="text-[9px] leading-none text-stone-400 hover:text-stone-600 disabled:opacity-25"
               >
                 ▼
               </button>
@@ -989,11 +1055,20 @@ function SubTaskWorkspaceRow({
               type="button"
               onClick={handleOpenToggle}
               aria-expanded={expanded}
-              title="Edit step details"
-              aria-label={`Edit details for ${subTask.title}`}
-              className="rounded-lg p-1.5 text-stone-400 transition-colors hover:bg-cream-100 hover:text-stone-600"
+              title={expanded ? "Close step editor" : "Edit step details, notes & links"}
+              aria-label={
+                expanded
+                  ? `Close editor for ${subTask.title}`
+                  : `Edit details for ${subTask.title}`
+              }
+              className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-bold transition-colors ${
+                expanded
+                  ? "border-lavender-300 bg-lavender-100 text-lavender-600"
+                  : "border-cream-200 bg-cream-100 text-stone-600 hover:border-lavender-200 hover:bg-lavender-50 hover:text-lavender-600"
+              }`}
             >
-              <CaretIcon open={expanded} className="h-3.5 w-3.5" />
+              <EditIcon className="h-3.5 w-3.5" />
+              <span>{expanded ? "Close" : "Edit"}</span>
             </button>
           )}
         </div>

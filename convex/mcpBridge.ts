@@ -289,8 +289,12 @@ export const getTimetableDay = internalQuery({
   handler: async (ctx, { userId, date }) => {
     if (!isYmd(date)) throw new Error("Invalid date (expected YYYY-MM-DD)");
     const dayOfWeek = dayOfWeekYmd(date);
-    const events = await getEventsForDateForUser(ctx, userId, date, dayOfWeek);
-    return { date, dayOfWeek, events };
+    const [events, allExams] = await Promise.all([
+      getEventsForDateForUser(ctx, userId, date, dayOfWeek),
+      listExamsForUser(ctx, userId),
+    ]);
+    const exams = allExams.filter((exam) => exam.date === date);
+    return { date, dayOfWeek, events, exams };
   },
 });
 
@@ -311,14 +315,24 @@ export const getTimetableRange = internalQuery({
     if (dates.length > 31) {
       throw new Error("Date range cannot exceed 31 days");
     }
-    const days = await Promise.all(
-      dates.map(async (date) => {
-        const dayOfWeek = dayOfWeekYmd(date);
-        const events = await getEventsForDateForUser(ctx, userId, date, dayOfWeek);
-        return { date, dayOfWeek, events };
-      }),
-    );
-    return { startDate, endDate, days };
+    const [allExams, days] = await Promise.all([
+      listExamsForUser(ctx, userId),
+      Promise.all(
+        dates.map(async (date) => {
+          const dayOfWeek = dayOfWeekYmd(date);
+          const events = await getEventsForDateForUser(ctx, userId, date, dayOfWeek);
+          return { date, dayOfWeek, events };
+        }),
+      ),
+    ]);
+    return {
+      startDate,
+      endDate,
+      days: days.map((day) => ({
+        ...day,
+        exams: allExams.filter((exam) => exam.date === day.date),
+      })),
+    };
   },
 });
 
@@ -1213,6 +1227,7 @@ export const createExam = internalMutation({
     title: v.string(),
     date: v.string(),
     time: v.optional(v.string()),
+    endTime: v.optional(v.string()),
     location: v.optional(v.string()),
     notes: v.optional(v.string()),
     moduleId: v.optional(v.id("modules")),
@@ -1230,6 +1245,7 @@ export const updateExam = internalMutation({
     title: v.optional(v.string()),
     date: v.optional(v.string()),
     time: CLEARABLE_STRING,
+    endTime: CLEARABLE_STRING,
     location: CLEARABLE_STRING,
     notes: CLEARABLE_STRING,
     moduleId: v.optional(v.union(v.id("modules"), v.null())),

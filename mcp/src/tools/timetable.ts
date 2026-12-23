@@ -18,7 +18,7 @@ export function registerTimetableTools(server: McpServer, bridge: ConvexBridge) 
     "get_timetable_day",
     {
       description:
-        "Get all timetable events occurring on a specific local date (YYYY-MM-DD), sorted by start time, including module metadata, occurrence status (pending/done/todo/skipped), and any linked catch-up task.",
+        "Get all timetable events and scheduled exams occurring on a specific local date (YYYY-MM-DD), sorted by start time, including module metadata, occurrence status (pending/done/todo/skipped), and any linked catch-up task.",
       inputSchema: z.object({
         date: YMD.describe("Local calendar date (YYYY-MM-DD)"),
       }),
@@ -32,7 +32,7 @@ export function registerTimetableTools(server: McpServer, bridge: ConvexBridge) 
     "get_timetable_range",
     {
       description:
-        "Get daily timetable schedules across an inclusive date range (up to 31 days), ideal for weekly or multi-day planning.",
+        "Get daily timetable schedules (classes and scheduled exams) across an inclusive date range (up to 31 days), ideal for weekly or multi-day planning.",
       inputSchema: z.object({
         startDate: YMD.describe("Inclusive start date (YYYY-MM-DD)"),
         endDate: YMD.describe("Inclusive end date (YYYY-MM-DD)"),

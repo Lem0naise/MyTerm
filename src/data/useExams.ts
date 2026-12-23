@@ -29,6 +29,7 @@ function normalizeGuestExams(value: unknown): Exam[] {
       title: raw.title,
       date: raw.date,
       time: typeof raw.time === "string" ? raw.time : undefined,
+      endTime: typeof raw.endTime === "string" ? raw.endTime : undefined,
       location: typeof raw.location === "string" ? raw.location : undefined,
       notes: typeof raw.notes === "string" ? raw.notes : undefined,
       moduleId: typeof raw.moduleId === "string" ? raw.moduleId : undefined,
@@ -59,6 +60,10 @@ function applyExamPatch(exam: Exam, patch: ExamPatch): Exam {
   if (patch.time !== undefined) {
     next.time = patch.time === null ? undefined : (patch.time.trim() || undefined);
   }
+  if (patch.endTime !== undefined) {
+    next.endTime =
+      patch.endTime === null ? undefined : (patch.endTime.trim() || undefined);
+  }
   if (patch.location !== undefined) {
     next.location =
       patch.location === null ? undefined : (patch.location.trim() || undefined);
@@ -76,6 +81,24 @@ function applyExamPatch(exam: Exam, patch: ExamPatch): Exam {
     }
   }
   return next;
+}
+
+export function examInputToPatch(
+  input: ExamInput,
+  includeModule = true,
+): ExamPatch {
+  const patch: ExamPatch = {
+    title: input.title.trim(),
+    date: input.date.trim(),
+    time: input.time?.trim() ? input.time.trim() : null,
+    endTime: input.endTime?.trim() ? input.endTime.trim() : null,
+    location: input.location?.trim() ? input.location.trim() : null,
+    notes: input.notes?.trim() ? input.notes.trim() : null,
+  };
+  if (includeModule) {
+    patch.moduleId = input.moduleId ? input.moduleId : null;
+  }
+  return patch;
 }
 
 export function clearGuestExams(): void {
@@ -145,6 +168,7 @@ export function useExams() {
           title,
           date: input.date.trim(),
           time: input.time?.trim() || undefined,
+          endTime: input.endTime?.trim() || undefined,
           location: input.location?.trim() || undefined,
           notes: input.notes?.trim() || undefined,
           moduleId: input.moduleId,
@@ -162,6 +186,7 @@ export function useExams() {
           title,
           date: input.date.trim(),
           time: input.time?.trim() || undefined,
+          endTime: input.endTime?.trim() || undefined,
           location: input.location?.trim() || undefined,
           notes: input.notes?.trim() || undefined,
           moduleId: input.moduleId as Id<"modules"> | undefined,
@@ -193,6 +218,7 @@ export function useExams() {
           title: patch.title,
           date: patch.date,
           time: patch.time,
+          endTime: patch.endTime,
           location: patch.location,
           notes: patch.notes,
           moduleId:

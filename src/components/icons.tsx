@@ -202,6 +202,16 @@ export function CalendarIcon({ className = "w-4 h-4" }: IconProps) {
   );
 }
 
+export function AcademicCapIcon({ className = "w-5 h-5" }: IconProps) {
+  return (
+    <Svg className={className} strokeWidth={1.75}>
+      <path d="M12 3L2 8l10 5 10-5-10-5z" />
+      <path d="M6 10.5V16c0 1.66 2.69 3 6 3s6-1.34 6-3v-5.5" />
+      <path d="M22 8v6" />
+    </Svg>
+  );
+}
+
 export function SearchIcon({ className = "w-4 h-4" }: IconProps) {
   return (
     <Svg className={className} strokeWidth={2.2}>

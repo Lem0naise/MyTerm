@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { sumTimetableMinutes } from "../src/lib/timetableStatus";
+import {
+  durationBetweenTimes,
+  formatExamTimeRange,
+  sumTimetableMinutes,
+} from "../src/lib/timetableStatus";
 
 describe("sumTimetableMinutes", () => {
   it("sums durations for valid HH:MM events where end > start", () => {
@@ -37,5 +41,22 @@ describe("sumTimetableMinutes", () => {
 
   it("returns 0 for an empty list", () => {
     expect(sumTimetableMinutes([])).toBe(0);
+  });
+});
+
+describe("exam time helpers", () => {
+  it("computes duration only for valid end > start HH:MM pairs", () => {
+    expect(durationBetweenTimes("09:30", "11:00")).toBe(90);
+    expect(durationBetweenTimes("14:00", "16:00")).toBe(120);
+    expect(durationBetweenTimes("11:00", "11:00")).toBeNull();
+    expect(durationBetweenTimes("12:00", "11:00")).toBeNull();
+    expect(durationBetweenTimes("09:00", undefined)).toBeNull();
+    expect(durationBetweenTimes(undefined, "11:00")).toBeNull();
+  });
+
+  it("formats optional exam start and end times", () => {
+    expect(formatExamTimeRange("09:30", "11:00")).toBe("09:30–11:00");
+    expect(formatExamTimeRange("09:30", undefined)).toBe("09:30");
+    expect(formatExamTimeRange(undefined, "11:00")).toBeNull();
   });
 });

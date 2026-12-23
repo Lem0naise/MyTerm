@@ -14,6 +14,7 @@ const loadCombinedView = () => import("./components/home/CombinedView");
 const loadTodayView = () => import("./components/schedule/TodayView");
 const loadTodosView = () => import("./components/todos/TodosView");
 const loadPomoView = () => import("./components/pomo/PomoView");
+const loadExamsView = () => import("./components/exams/ExamsView");
 const loadSettingsView = () => import("./components/SettingsView");
 
 const TAB_PREFETCH: Record<Tab, () => Promise<unknown>> = {
@@ -21,6 +22,7 @@ const TAB_PREFETCH: Record<Tab, () => Promise<unknown>> = {
   today: loadTodayView,
   todos: loadTodosView,
   focus: loadPomoView,
+  exams: loadExamsView,
   settings: loadSettingsView,
 };
 
@@ -42,6 +44,11 @@ const TodosView = lazy(() =>
 const PomoView = lazy(() =>
   loadPomoView().then((module) => ({
     default: module.PomoView,
+  })),
+);
+const ExamsView = lazy(() =>
+  loadExamsView().then((module) => ({
+    default: module.ExamsView,
   })),
 );
 const SettingsView = lazy(() =>
@@ -72,7 +79,7 @@ import { useTodos } from "./data/useTodos";
 import { usePreferences } from "./data/preferencesStore";
 import { formatLocalYmd } from "./lib/date";
 import { formatClock } from "./lib/duration";
-import { useHashTab } from "./hooks/useHashTab";
+import { navigateToScheduleDate, useHashTab } from "./hooks/useHashTab";
 import { useTodayLocal } from "./hooks/useTodayLocal";
 import { GuestContext } from "./hooks/useGuestMode";
 import { ToastProvider } from "./data/toast";
@@ -451,16 +458,21 @@ function MainAppBody({
             onGoToTodos={() => setActiveTab("todos")}
             onGoToSchedule={() => setActiveTab("today")}
             onGoToPomo={() => setActiveTab("focus")}
+            onGoToExams={() => setActiveTab("exams")}
             onStartPomo={handleStartPomo}
           />
         )}
         {activeTab === "today" && (
           <TodayView
             onGoToTodos={() => setActiveTab("todos")}
+            onGoToExams={() => setActiveTab("exams")}
           />
         )}
         {activeTab === "todos" && (
-          <TodosView onStartPomo={handleStartPomo} />
+          <TodosView
+            onStartPomo={handleStartPomo}
+            onGoToExams={() => setActiveTab("exams")}
+          />
         )}
         {activeTab === "focus" && (
           <PomoView
@@ -468,8 +480,22 @@ function MainAppBody({
             onImmersiveChange={handlePomoImmersive}
           />
         )}
+        {activeTab === "exams" && (
+          <ExamsView
+            onGoToScheduleDate={(date) => {
+              navigateToScheduleDate(date);
+            }}
+            onGoToSettings={() => {
+              window.location.hash = "#/settings/focus";
+            }}
+          />
+        )}
         {activeTab === "settings" && (
-          <SettingsView onSignOut={handleSignOut} onNavigateToAuth={onNavigateToAuth} />
+          <SettingsView
+            onSignOut={handleSignOut}
+            onNavigateToAuth={onNavigateToAuth}
+            onGoToExams={() => setActiveTab("exams")}
+          />
         )}
 
         </Suspense>

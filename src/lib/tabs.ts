@@ -1,12 +1,13 @@
 import { APP_NAME } from "./brand";
 
-export type Tab = "combined" | "today" | "todos" | "focus" | "settings";
+export type Tab = "combined" | "today" | "todos" | "focus" | "exams" | "settings";
 
 export const TAB_LABELS: Record<Tab, string> = {
   combined: "Home",
   today: "Schedule",
   todos: "Tasks",
   focus: "Focus",
+  exams: "Exams",
   settings: "Settings",
 };
 

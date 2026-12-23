@@ -4,7 +4,7 @@ import type { Id } from "./_generated/dataModel";
 import { v } from "convex/values";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import { matchModuleFromList } from "./moduleMatcher";
-import { assertSafePatterns } from "./lib/patterns";
+import { assertSafePatterns, matchesPattern } from "./lib/patterns";
 
 export async function listModulesForUser(ctx: QueryCtx, userId: Id<"users">) {
   return await ctx.db
@@ -164,6 +164,145 @@ export async function autoAssignModulesForUser(
   return { assigned };
 }
 
+export async function categorizeEventsAndLearnForUser(
+  ctx: MutationCtx,
+  userId: Id<"users">,
+  args: {
+    moduleId: Id<"modules">;
+    eventIds: Id<"timetableEvents">[];
+    learnedPattern?: string;
+    autoApplyLearned?: boolean;
+  },
+) {
+  const mod = await ctx.db.get(args.moduleId);
+  if (!mod || mod.userId !== userId) throw new Error("Module not found");
+
+  const trimmedPattern = args.learnedPattern?.trim() ?? "";
+  if (trimmedPattern) {
+    assertSafePatterns([trimmedPattern]);
+  }
+
+  const assignedEventIds: Id<"timetableEvents">[] = [];
+  const previousEventAssignments: {
+    eventId: Id<"timetableEvents">;
+    previousModuleId?: Id<"modules">;
+  }[] = [];
+  const newlyAssignedEventIdSet = new Set<Id<"timetableEvents">>();
+
+  for (const eventId of args.eventIds) {
+    if (newlyAssignedEventIdSet.has(eventId)) continue;
+    const event = await ctx.db.get(eventId);
+    if (!event || event.userId !== userId) throw new Error("Not found");
+    previousEventAssignments.push({
+      eventId,
+      previousModuleId: event.moduleId,
+    });
+    await ctx.db.patch(eventId, { moduleId: args.moduleId });
+    assignedEventIds.push(eventId);
+    newlyAssignedEventIdSet.add(eventId);
+  }
+
+  let addedPattern: string | null = null;
+  if (
+    trimmedPattern &&
+    !mod.patterns.some((p) => p.trim().toLowerCase() === trimmedPattern.toLowerCase())
+  ) {
+    await ctx.db.patch(args.moduleId, {
+      patterns: [...mod.patterns, trimmedPattern],
+    });
+    addedPattern = trimmedPattern;
+  }
+
+  const autoMatchedEventIds: Id<"timetableEvents">[] = [];
+  const autoMatchedTodoIds: Id<"todos">[] = [];
+
+  if (trimmedPattern && args.autoApplyLearned !== false) {
+    const [events, todos] = await Promise.all([
+      ctx.db
+        .query("timetableEvents")
+        .withIndex("by_user", (q) => q.eq("userId", userId))
+        .collect(),
+      ctx.db
+        .query("todos")
+        .withIndex("by_user", (q) => q.eq("userId", userId))
+        .collect(),
+    ]);
+
+    for (const event of events) {
+      if (newlyAssignedEventIdSet.has(event._id) || event.moduleId) continue;
+      if (matchesPattern(trimmedPattern, event.title)) {
+        await ctx.db.patch(event._id, { moduleId: args.moduleId });
+        autoMatchedEventIds.push(event._id);
+      }
+    }
+
+    for (const todo of todos) {
+      if (todo.moduleId) continue;
+      const linkedToAssigned = Boolean(
+        todo.linkedEventId && newlyAssignedEventIdSet.has(todo.linkedEventId),
+      );
+      if (linkedToAssigned || matchesPattern(trimmedPattern, todo.title)) {
+        await ctx.db.patch(todo._id, { moduleId: args.moduleId });
+        autoMatchedTodoIds.push(todo._id);
+      }
+    }
+  }
+
+  return {
+    assignedEventIds,
+    autoMatchedEventIds,
+    autoMatchedTodoIds,
+    addedPattern,
+    previousEventAssignments,
+  };
+}
+
+export async function undoCategorizeAndLearnForUser(
+  ctx: MutationCtx,
+  userId: Id<"users">,
+  args: {
+    moduleId: Id<"modules">;
+    removePattern?: string;
+    restoreEvents: {
+      eventId: Id<"timetableEvents">;
+      previousModuleId?: Id<"modules">;
+    }[];
+    clearTodoIds: Id<"todos">[];
+  },
+) {
+  const mod = await ctx.db.get(args.moduleId);
+  if (!mod || mod.userId !== userId) throw new Error("Module not found");
+
+  for (const item of args.restoreEvents) {
+    const event = await ctx.db.get(item.eventId);
+    if (!event || event.userId !== userId) continue;
+    let nextModuleId = item.previousModuleId;
+    if (nextModuleId) {
+      const prevMod = await ctx.db.get(nextModuleId);
+      if (!prevMod || prevMod.userId !== userId) {
+        nextModuleId = undefined;
+      }
+    }
+    await ctx.db.patch(item.eventId, { moduleId: nextModuleId });
+  }
+
+  for (const todoId of args.clearTodoIds) {
+    const todo = await ctx.db.get(todoId);
+    if (!todo || todo.userId !== userId) continue;
+    await ctx.db.patch(todoId, { moduleId: undefined });
+  }
+
+  const patternToRemove = args.removePattern?.trim();
+  if (patternToRemove) {
+    const nextPatterns = mod.patterns.filter(
+      (p) => p.trim().toLowerCase() !== patternToRemove.toLowerCase(),
+    );
+    if (nextPatterns.length !== mod.patterns.length) {
+      await ctx.db.patch(args.moduleId, { patterns: nextPatterns });
+    }
+  }
+}
+
 export const list = query({
   args: {},
   handler: async (ctx) => {
@@ -228,5 +367,38 @@ export const autoAssignAll = mutation({
     const userId = await getAuthUserId(ctx);
     if (!userId) throw new Error("Not authenticated");
     return await autoAssignModulesForUser(ctx, userId);
+  },
+});
+
+export const categorizeEventsAndLearn = mutation({
+  args: {
+    moduleId: v.id("modules"),
+    eventIds: v.array(v.id("timetableEvents")),
+    learnedPattern: v.optional(v.string()),
+    autoApplyLearned: v.optional(v.boolean()),
+  },
+  handler: async (ctx, args) => {
+    const userId = await getAuthUserId(ctx);
+    if (!userId) throw new Error("Not authenticated");
+    return await categorizeEventsAndLearnForUser(ctx, userId, args);
+  },
+});
+
+export const undoCategorizeAndLearn = mutation({
+  args: {
+    moduleId: v.id("modules"),
+    removePattern: v.optional(v.string()),
+    restoreEvents: v.array(
+      v.object({
+        eventId: v.id("timetableEvents"),
+        previousModuleId: v.optional(v.id("modules")),
+      }),
+    ),
+    clearTodoIds: v.array(v.id("todos")),
+  },
+  handler: async (ctx, args) => {
+    const userId = await getAuthUserId(ctx);
+    if (!userId) throw new Error("Not authenticated");
+    await undoCategorizeAndLearnForUser(ctx, userId, args);
   },
 });

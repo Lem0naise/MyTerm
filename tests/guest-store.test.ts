@@ -14,6 +14,7 @@ import {
   applyUpdateSubTasks,
 } from "../src/data/guestTodos";
 import { applySessionPatch } from "../src/data/guestPomo";
+import { examInputToPatch } from "../src/data/useExams";
 import type { Todo } from "../src/lib/types";
 
 const baseTodo: Todo = {
@@ -292,5 +293,47 @@ describe("guest sub-task and planning operations", () => {
     expect(cleared.notes).toBeUndefined();
     expect(cleared.taskId).toBeUndefined();
     expect(cleared.taskName).toBeUndefined();
+  });
+});
+
+describe("examInputToPatch", () => {
+  it("preserves trimmed endTime and clears omitted optional fields with null", () => {
+    expect(
+      examInputToPatch({
+        title: "  Algorithms  ",
+        date: " 2026-06-15 ",
+        time: " 09:00 ",
+        endTime: " 11:30 ",
+        location: "  ",
+        moduleId: "m1",
+      }),
+    ).toEqual({
+      title: "Algorithms",
+      date: "2026-06-15",
+      time: "09:00",
+      endTime: "11:30",
+      location: null,
+      notes: null,
+      moduleId: "m1",
+    });
+
+    expect(
+      examInputToPatch(
+        {
+          title: "Midterm",
+          date: "2026-05-01",
+          time: "14:00",
+          endTime: "",
+        },
+        false,
+      ),
+    ).toEqual({
+      title: "Midterm",
+      date: "2026-05-01",
+      time: "14:00",
+      endTime: null,
+      location: null,
+      notes: null,
+    });
   });
 });

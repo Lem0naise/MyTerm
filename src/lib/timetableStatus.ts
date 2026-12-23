@@ -87,3 +87,24 @@ export function sumTimetableMinutes(
   }
   return total;
 }
+
+/** Returns duration in minutes between two valid HH:MM times when end > start. */
+export function durationBetweenTimes(
+  startTime: string | undefined,
+  endTime: string | undefined,
+): number | null {
+  if (!startTime || !endTime) return null;
+  const start = parseMinutesOfDay(startTime);
+  const end = parseMinutesOfDay(endTime);
+  if (start === null || end === null || end <= start) return null;
+  return end - start;
+}
+
+/** Formats an optional exam start/end time range for display. */
+export function formatExamTimeRange(
+  time: string | undefined,
+  endTime: string | undefined,
+): string | null {
+  if (!time) return null;
+  return endTime ? `${time}–${endTime}` : time;
+}

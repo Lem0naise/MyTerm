@@ -51,8 +51,10 @@ function loadFilter(): FilterState {
 
 export function TodosView({
   onStartPomo,
+  onGoToExams,
 }: {
   onStartPomo?: (task: import("../pomo/startForTask").StartableTask) => void;
+  onGoToExams?: () => void;
 }) {
   const { todos, actions } = useTodos({ includeCompleted: true });
   const { planning } = usePlanning();
@@ -382,7 +384,11 @@ export function TodosView({
               >
                 Select
               </Button>
-              <Button variant="primary" size="md" onClick={openCreateTask}>
+              <Button
+                variant="primary"
+                size="md"
+                onClick={() => openCreateTask()}
+              >
                 <PlusIcon className="h-4 w-4" />
                 New
                 <span className="ml-1 hidden text-[10px] uppercase opacity-60 sm:inline">
@@ -412,6 +418,7 @@ export function TodosView({
           <ExamCountdownBanner
             today={today}
             onSelectExam={handleSelectExam}
+            onGoToExams={onGoToExams}
             className="mb-4"
           />
           <EmptyState
@@ -429,6 +436,7 @@ export function TodosView({
           <ExamCountdownBanner
             today={today}
             onSelectExam={handleSelectExam}
+            onGoToExams={onGoToExams}
             className="mb-4"
           />
           <MyDaySection

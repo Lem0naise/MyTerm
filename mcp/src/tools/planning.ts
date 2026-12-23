@@ -42,11 +42,12 @@ export function registerPlanningTools(server: McpServer, bridge: ConvexBridge) {
     "create_exam",
     {
       description:
-        "Create a new upcoming exam with date (YYYY-MM-DD), optional time (HH:MM), location, notes, and linked moduleId.",
+        "Create a new upcoming exam with date (YYYY-MM-DD), optional time/endTime (HH:MM), location, notes, and linked moduleId.",
       inputSchema: z.object({
         title: z.string().min(1),
         date: YMD,
         time: TIME_HHMM.optional(),
+        endTime: TIME_HHMM.optional(),
         location: z.string().optional(),
         notes: z.string().optional(),
         moduleId: z.string().optional(),
@@ -61,12 +62,13 @@ export function registerPlanningTools(server: McpServer, bridge: ConvexBridge) {
     "update_exam",
     {
       description:
-        "Update an existing exam. Pass null to clear optional fields (time, location, notes, moduleId).",
+        "Update an existing exam. Pass null to clear optional fields (time, endTime, location, notes, moduleId).",
       inputSchema: z.object({
         id: z.string().min(1),
         title: z.string().min(1).optional(),
         date: YMD.optional(),
         time: TIME_HHMM.nullable().optional(),
+        endTime: TIME_HHMM.nullable().optional(),
         location: z.string().nullable().optional(),
         notes: z.string().nullable().optional(),
         moduleId: z.string().nullable().optional(),

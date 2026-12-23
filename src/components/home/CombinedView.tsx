@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { SchedulePanel } from "./SchedulePanel";
 import { TasksPanel } from "./TasksPanel";
 import { useGuest } from "../../hooks/useGuestMode";
+import { useExams } from "../../data/useExams";
 import { useTodos } from "../../data/useTodos";
 import { usePomoSessions } from "../../data/usePomoSessions";
 import { useDailyGoal } from "../../data/useDailyGoal";
@@ -21,11 +22,13 @@ export function CombinedView({
   onGoToTodos,
   onGoToSchedule,
   onGoToPomo,
+  onGoToExams,
   onStartPomo,
 }: {
   onGoToTodos: () => void;
   onGoToSchedule: () => void;
   onGoToPomo: () => void;
+  onGoToExams: () => void;
   onStartPomo: (task: StartableTask) => void;
 }) {
   const { isGuest } = useGuest();
@@ -38,6 +41,7 @@ export function CombinedView({
     return () => clearInterval(timer);
   }, []);
 
+  const { exams } = useExams();
   const { todos } = useTodos({ includeCompleted: false });
   const { sessions } = usePomoSessions();
   const { goal } = useDailyGoal(todayStr);
@@ -45,6 +49,14 @@ export function CombinedView({
   const behindSchedule = useMemo(
     () => computeBehindSchedule(todos ?? [], todayStr),
     [todos, todayStr],
+  );
+  const upcomingExamsCount = useMemo(
+    () => exams.filter((exam) => exam.date >= todayStr).length,
+    [exams, todayStr],
+  );
+  const hasExamToday = useMemo(
+    () => exams.some((exam) => exam.date === todayStr),
+    [exams, todayStr],
   );
   const focusedMinutes = getTodayTotal(sessions, todayStr);
 
@@ -107,6 +119,15 @@ export function CombinedView({
             {focusedMinutes}m focused
             {goal > 0 ? ` / ${goal}m` : ""}
           </button>
+          <button
+            type="button"
+            onClick={onGoToExams}
+            className="rounded-lg bg-white px-2 py-1 text-stone-500 shadow-sm ring-1 ring-cream-200 transition-colors hover:text-stone-700"
+          >
+            {upcomingExamsCount > 0
+              ? `${upcomingExamsCount} ${upcomingExamsCount === 1 ? "exam" : "exams"}`
+              : "Exams"}
+          </button>
           {behindSchedule.totalCount > 0 && (
             <button
               type="button"
@@ -122,13 +143,14 @@ export function CombinedView({
       <ExamCountdownBanner
         today={todayStr}
         onSelectExam={handleSelectExam}
+        onGoToExams={onGoToExams}
         className="mx-auto max-w-5xl px-4 pb-4 xl:max-w-7xl"
       />
 
       <div className="mx-auto max-w-5xl px-4 pb-6 xl:max-w-7xl">
         <div className="flex flex-col gap-4 lg:flex-row">
           <div className="lg:w-[55%]">
-            {isGuest ? (
+            {isGuest && !hasExamToday ? (
               <div className="rounded-2xl border border-cream-200 bg-white">
                 <EmptyState
                   title="Sign in to see your timetable"
@@ -140,6 +162,7 @@ export function CombinedView({
                 todayStr={todayStr}
                 now={now}
                 onGoToSchedule={onGoToSchedule}
+                onGoToExams={onGoToExams}
               />
             )}
           </div>

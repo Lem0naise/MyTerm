@@ -6,7 +6,7 @@ import { useTodos } from "../../data/useTodos";
 import { useTodayLocal } from "../../hooks/useTodayLocal";
 import { aggregateTaskSpent } from "../../lib/pomo";
 import { isFocusToday, isSubTaskInMyDay } from "../../lib/tasks";
-import type { LinkedTodo, SubTask, Todo } from "../../lib/types";
+import type { LinkedTodo, SubTask, SubTaskLink, Todo } from "../../lib/types";
 import type { StartableTask } from "../pomo/startForTask";
 import type { TodoFormValues } from "../todos/TodoModal";
 import { useConfirm } from "../ui/confirmContext";
@@ -20,7 +20,7 @@ const TaskFocusModal = lazy(() =>
 );
 
 type EditorState =
-  | { mode: "create" }
+  | { mode: "create"; defaults?: Partial<LinkedTodo> }
   | { mode: "edit"; todo: LinkedTodo }
   | null;
 
@@ -71,6 +71,7 @@ function TaskEditorHost({
       <TodoModal
         key={editor.mode === "edit" ? editor.todo._id : "new"}
         initial={editor.mode === "edit" ? editor.todo : undefined}
+        defaults={editor.mode === "create" ? editor.defaults : undefined}
         onClose={onClose}
         onSubmit={submitTodo}
       />
@@ -146,15 +147,24 @@ function TaskFocusHost({
     onClose();
   };
 
-  const handleAddSubTask = (title: string, estimateMinutes?: number, plannedDate?: string) => {
+  const handleAddSubTask = (
+    title: string,
+    estimateMinutes?: number,
+    plannedDate?: string,
+    links?: SubTaskLink[],
+  ) => {
     const next: SubTask[] = [
       ...(focusTodo.subTasks ?? []),
       {
         id: genSubTaskId(),
         title: title.trim(),
         done: false,
-        estimateMinutes: estimateMinutes && estimateMinutes > 0 ? Math.round(estimateMinutes) : undefined,
+        estimateMinutes:
+          estimateMinutes && estimateMinutes > 0
+            ? Math.round(estimateMinutes)
+            : undefined,
         plannedDate: plannedDate || undefined,
+        links: links && links.length > 0 ? links : undefined,
       },
     ];
     void actions.updateSubTasks(focusTodo._id, next);
@@ -246,7 +256,11 @@ export function TaskModalsProvider({
   const [editor, setEditor] = useState<EditorState>(null);
   const [focusId, setFocusId] = useState<string | null>(null);
 
-  const openCreateTask = useCallback(() => setEditor({ mode: "create" }), []);
+  const openCreateTask = useCallback(
+    (defaults?: Partial<LinkedTodo>) =>
+      setEditor({ mode: "create", defaults }),
+    [],
+  );
   const openEditTask = useCallback(
     (todo: LinkedTodo) => setEditor({ mode: "edit", todo }),
     [],

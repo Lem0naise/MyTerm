@@ -152,6 +152,7 @@ export default defineSchema({
     title: v.string(),
     date: v.string(), // YYYY-MM-DD
     time: v.optional(v.string()), // HH:MM
+    endTime: v.optional(v.string()), // HH:MM
     location: v.optional(v.string()),
     notes: v.optional(v.string()),
     createdAt: v.number(),

@@ -19,6 +19,7 @@ import type * as lib_cleanup from "../lib/cleanup.js";
 import type * as lib_dates from "../lib/dates.js";
 import type * as lib_focusStats from "../lib/focusStats.js";
 import type * as lib_ics from "../lib/ics.js";
+import type * as lib_patternDeriver from "../lib/patternDeriver.js";
 import type * as lib_patterns from "../lib/patterns.js";
 import type * as lib_planning from "../lib/planning.js";
 import type * as mcpBridge from "../mcpBridge.js";
@@ -49,6 +50,7 @@ declare const fullApi: ApiFromModules<{
   "lib/dates": typeof lib_dates;
   "lib/focusStats": typeof lib_focusStats;
   "lib/ics": typeof lib_ics;
+  "lib/patternDeriver": typeof lib_patternDeriver;
   "lib/patterns": typeof lib_patterns;
   "lib/planning": typeof lib_planning;
   mcpBridge: typeof mcpBridge;

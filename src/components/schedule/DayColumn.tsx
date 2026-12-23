@@ -1,8 +1,12 @@
 import { useMemo } from "react";
+import { useGuest } from "../../hooks/useGuestMode";
 import { useTimetableForDate } from "../../data/useTimetableEvents";
 import { moduleColor } from "../../lib/moduleColors";
-import { eventTimeState } from "../../lib/timetableStatus";
-import type { TimetableEvent } from "../../lib/types";
+import {
+  eventTimeState,
+  formatExamTimeRange,
+} from "../../lib/timetableStatus";
+import type { Exam, TimetableEvent } from "../../lib/types";
 
 const GRID_START_HOUR = 8;
 const GRID_HOURS = 15; // 08:00 – 23:00
@@ -19,28 +23,32 @@ function getTimeOffset(timeStr: string): number {
   return Math.max(0, Math.min(GRID_HEIGHT, offsetHours * PX_PER_HOUR));
 }
 
-interface PositionedEvent {
-  event: TimetableEvent;
+type GridEntry =
+  | { kind: "event"; event: TimetableEvent; startTime: string; endTime?: string }
+  | { kind: "exam"; exam: Exam; startTime: string; endTime?: string };
+
+interface PositionedEntry {
+  entry: GridEntry;
   top: number;
   height: number;
   column: number;
   columnCount: number;
 }
 
-/** Splits overlapping timetable events into side-by-side columns so none are hidden. */
-function layoutEvents(events: TimetableEvent[]): PositionedEvent[] {
-  if (events.length === 0) return [];
-  const items = events
-    .map((event) => {
-      const startMin = timeToMinutes(event.startTime);
-      const endMin = event.endTime
-        ? Math.max(startMin + 15, timeToMinutes(event.endTime))
+/** Splits overlapping timetable events and timed exams into side-by-side columns so none are hidden. */
+function layoutEntries(entries: GridEntry[]): PositionedEntry[] {
+  if (entries.length === 0) return [];
+  const items = entries
+    .map((entry) => {
+      const startMin = timeToMinutes(entry.startTime);
+      const endMin = entry.endTime
+        ? Math.max(startMin + 15, timeToMinutes(entry.endTime))
         : startMin + 60;
-      return { event, startMin, endMin };
+      return { entry, startMin, endMin };
     })
     .sort((a, b) => a.startMin - b.startMin || b.endMin - a.endMin);
 
-  const result: PositionedEvent[] = [];
+  const result: PositionedEntry[] = [];
   let cluster: { item: (typeof items)[number]; col: number }[] = [];
   let clusterEnd = -1;
   let colEnds: number[] = [];
@@ -49,12 +57,12 @@ function layoutEvents(events: TimetableEvent[]): PositionedEvent[] {
     if (cluster.length === 0) return;
     const totalCols = Math.max(1, colEnds.length);
     for (const { item, col } of cluster) {
-      const top = getTimeOffset(item.event.startTime);
-      const bottom = item.event.endTime
-        ? getTimeOffset(item.event.endTime)
+      const top = getTimeOffset(item.entry.startTime);
+      const bottom = item.entry.endTime
+        ? getTimeOffset(item.entry.endTime)
         : Math.min(GRID_HEIGHT, top + PX_PER_HOUR);
       result.push({
-        event: item.event,
+        entry: item.entry,
         top,
         height: Math.max(bottom - top, 22),
         column: col,
@@ -88,19 +96,55 @@ export function DayColumn({
   todayStr,
   isSelected = false,
   currentTime,
+  exams = [],
   onSelectDay,
   onSelectEvent,
+  onSelectExam,
 }: {
   day: { date: string; dayOfWeek: number; label: string; dateNum: number };
   todayStr: string;
   isSelected?: boolean;
   currentTime: string;
+  exams?: Exam[];
   onSelectDay?: (date: string) => void;
   onSelectEvent: (event: TimetableEvent) => void;
+  onSelectExam?: (exam: Exam) => void;
 }) {
-  const { events } = useTimetableForDate(day.date, day.dayOfWeek);
+  const { isGuest } = useGuest();
+  const { events } = useTimetableForDate(day.date, day.dayOfWeek, !isGuest);
   const isToday = day.date === todayStr;
-  const positioned = useMemo(() => layoutEvents(events ?? []), [events]);
+
+  const { untimedExams, timedExams } = useMemo(() => {
+    const untimed: Exam[] = [];
+    const timed: Exam[] = [];
+    for (const exam of exams) {
+      if (exam.time) timed.push(exam);
+      else untimed.push(exam);
+    }
+    return { untimedExams: untimed, timedExams: timed };
+  }, [exams]);
+
+  const positioned = useMemo(() => {
+    const entries: GridEntry[] = [
+      ...(events ?? []).map(
+        (event): GridEntry => ({
+          kind: "event",
+          event,
+          startTime: event.startTime,
+          endTime: event.endTime,
+        }),
+      ),
+      ...timedExams.map(
+        (exam): GridEntry => ({
+          kind: "exam",
+          exam,
+          startTime: exam.time as string,
+          endTime: exam.endTime,
+        }),
+      ),
+    ];
+    return layoutEntries(entries);
+  }, [events, timedExams]);
 
   const currentMins = timeToMinutes(currentTime);
   const showNowLine =
@@ -134,6 +178,22 @@ export function DayColumn({
         <span>{day.dateNum}</span>
       </button>
 
+      {untimedExams.length > 0 && (
+        <div className="space-y-1 border-b border-rose-100 bg-rose-50/40 p-1">
+          {untimedExams.map((exam) => (
+            <button
+              key={exam._id}
+              type="button"
+              onClick={() => onSelectExam?.(exam)}
+              className="w-full truncate rounded border border-rose-200 bg-rose-100 px-1.5 py-0.5 text-left text-[9px] font-bold text-rose-600 transition-colors hover:bg-rose-200"
+              title={exam.title}
+            >
+              EXAM · {exam.title}
+            </button>
+          ))}
+        </div>
+      )}
+
       <div className="relative">
         {Array.from({ length: GRID_HOURS }, (_, index) => index + GRID_START_HOUR).map(
           (hour) => (
@@ -150,7 +210,52 @@ export function DayColumn({
           </div>
         )}
 
-        {positioned.map(({ event, top, height, column, columnCount }) => {
+        {positioned.map(({ entry, top, height, column, columnCount }) => {
+          const widthPct = 100 / columnCount;
+          const leftPct = column * widthPct;
+
+          if (entry.kind === "exam") {
+            const { exam } = entry;
+            const accent = exam.moduleName
+              ? moduleColor(exam.moduleName, exam.moduleColor)
+              : undefined;
+            const timeRange = formatExamTimeRange(exam.time, exam.endTime);
+
+            return (
+              <button
+                key={`exam-${exam._id}`}
+                type="button"
+                onClick={() => onSelectExam?.(exam)}
+                className="absolute block overflow-hidden rounded-md border border-rose-300 bg-rose-100 p-1 text-left text-rose-600 transition-all hover:z-30 hover:ring-1 hover:ring-rose-300"
+                style={{
+                  top,
+                  height,
+                  left: `calc(${leftPct}% + 2px)`,
+                  width: `calc(${widthPct}% - 4px)`,
+                  borderLeft: accent ? `3px solid ${accent}` : undefined,
+                }}
+              >
+                <div className="truncate text-[8px] font-bold uppercase tracking-wider leading-none text-rose-500">
+                  EXAM
+                </div>
+                <div className="truncate text-[10px] font-bold leading-tight text-stone-700">
+                  {exam.title}
+                </div>
+                {height >= 36 && timeRange && (
+                  <div className="truncate text-[9px] font-medium leading-none text-rose-600">
+                    {timeRange}
+                  </div>
+                )}
+                {height >= 50 && exam.location && (
+                  <div className="truncate text-[9px] font-medium leading-none text-stone-500">
+                    {exam.location}
+                  </div>
+                )}
+              </button>
+            );
+          }
+
+          const { event } = entry;
           const status = event.occurrence?.status ?? "pending";
           const isDone = status === "done";
           const isTodo = status === "todo";
@@ -168,8 +273,6 @@ export function DayColumn({
           const accent = event.moduleName
             ? moduleColor(event.moduleName, event.moduleColor)
             : undefined;
-          const widthPct = 100 / columnCount;
-          const leftPct = column * widthPct;
 
           return (
             <button

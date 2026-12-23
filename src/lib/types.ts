@@ -77,6 +77,7 @@ export type Exam = {
   title: string;
   date: string;
   time?: string;
+  endTime?: string;
   location?: string;
   notes?: string;
   createdAt: number;
@@ -86,6 +87,7 @@ export type ExamInput = {
   title: string;
   date: string;
   time?: string;
+  endTime?: string;
   location?: string;
   notes?: string;
   moduleId?: string;
@@ -96,6 +98,7 @@ export type ExamPatch = {
   title?: string;
   date?: string;
   time?: string | null;
+  endTime?: string | null;
   location?: string | null;
   notes?: string | null;
   moduleId?: string | null;

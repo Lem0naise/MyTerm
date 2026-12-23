@@ -30,7 +30,8 @@ export function GlobalHotkeys({ onTab }: { onTab: (tab: Tab) => void }) {
         "2": "today",
         "3": "todos",
         "4": "focus",
-        "5": "settings",
+        "5": "exams",
+        "6": "settings",
       };
       if (map[event.key]) {
         onTab(map[event.key]);

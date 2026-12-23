@@ -6,6 +6,7 @@ const HASH_TO_TAB: Record<string, Tab> = {
   schedule: "today",
   tasks: "todos",
   focus: "focus",
+  exams: "exams",
   settings: "settings",
 };
 
@@ -14,8 +15,21 @@ const TAB_TO_HASH: Record<Tab, string> = {
   today: "schedule",
   todos: "tasks",
   focus: "focus",
+  exams: "exams",
   settings: "settings",
 };
+
+export function readHashQueryParam(key: string): string | null {
+  const raw = window.location.hash;
+  const qIndex = raw.indexOf("?");
+  if (qIndex === -1) return null;
+  const params = new URLSearchParams(raw.slice(qIndex + 1));
+  return params.get(key);
+}
+
+export function navigateToScheduleDate(date: string): void {
+  window.location.hash = `#/schedule?date=${encodeURIComponent(date)}`;
+}
 
 function readHash(): Tab {
   const hash = window.location.hash.replace(/^#\/?/, "").split("?")[0];

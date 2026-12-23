@@ -22,6 +22,17 @@ function trimTrailingPunctuation(raw: string): string {
   return result;
 }
 
+/** Return a safe http(s) href for a user-supplied URL, or null if invalid. */
+export function safeLinkUrl(url: string): string | null {
+  const trimmed = url.trim();
+  if (!trimmed) return null;
+  if (/^https?:\/\//i.test(trimmed)) return trimmed;
+  if (/^[a-z0-9.-]+\.[a-z]{2,}(\/.*)?$/i.test(trimmed)) {
+    return `https://${trimmed}`;
+  }
+  return null;
+}
+
 /** Linkify http(s)/www URLs inside user notes. */
 export function renderLinkedText(text: string): ReactNode[] {
   const urlRegex = /((?:https?:\/\/|www\.)\S+)/gi;

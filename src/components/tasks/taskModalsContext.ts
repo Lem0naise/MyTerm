@@ -5,7 +5,7 @@ import {
 import type { LinkedTodo, Todo } from "../../lib/types";
 
 export interface TaskModalsApi {
-  openCreateTask: () => void;
+  openCreateTask: (defaults?: Partial<LinkedTodo>) => void;
   openEditTask: (todo: LinkedTodo) => void;
   openTaskFocus: (todo: Todo) => void;
 }

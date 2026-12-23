@@ -3,17 +3,24 @@ import { useExams } from "../../data/useExams";
 import { useModules } from "../../data/useModules";
 import { useTimetableList } from "../../data/useTimetableEvents";
 import { formatDuration } from "../../lib/duration";
+import { safeLinkUrl } from "../../lib/linkify";
 import {
   CATEGORY_META,
   CATEGORY_ORDER,
   ESTIMATE_PRESETS,
   formatShortDate,
 } from "../../lib/tasks";
-import type { Category, LinkedTodo, SubTask } from "../../lib/types";
+import type { Category, LinkedTodo, SubTask, SubTaskLink } from "../../lib/types";
 import { Button, IconButton } from "../ui/Button";
 import { Field, Select, TextArea, TextInput, inputClassName } from "../ui/Field";
 import { Modal } from "../ui/Modal";
-import { PlusIcon, StarIcon, TrashIcon } from "../icons";
+import {
+  CloseIcon,
+  ExternalLinkIcon,
+  PlusIcon,
+  StarIcon,
+  TrashIcon,
+} from "../icons";
 
 export interface TodoFormValues {
   title: string;
@@ -41,34 +48,41 @@ const CATEGORY_LABEL: Record<Category, string> = {
 
 export function TodoModal({
   initial,
+  defaults,
   onClose,
   onSubmit,
 }: {
   initial?: LinkedTodo;
+  defaults?: Partial<LinkedTodo>;
   onClose: () => void;
   onSubmit: (values: TodoFormValues) => Promise<boolean | void> | boolean | void;
 }) {
   const modules = useModules();
   const { exams } = useExams();
   const events = useTimetableList();
+  const seed = initial ?? defaults;
 
-  const [title, setTitle] = useState(initial?.title ?? "");
-  const [description, setDescription] = useState(initial?.description ?? "");
-  const [dueDate, setDueDate] = useState(initial?.dueDate ?? "");
-  const [highPriority, setHighPriority] = useState(initial?.highPriority ?? false);
-  const [category, setCategory] = useState<Category>(initial?.category ?? "other");
-  const [subTasks, setSubTasks] = useState<SubTask[]>(initial?.subTasks ?? []);
+  const [title, setTitle] = useState(seed?.title ?? "");
+  const [description, setDescription] = useState(seed?.description ?? "");
+  const [dueDate, setDueDate] = useState(seed?.dueDate ?? "");
+  const [highPriority, setHighPriority] = useState(seed?.highPriority ?? false);
+  const [category, setCategory] = useState<Category>(seed?.category ?? "other");
+  const [subTasks, setSubTasks] = useState<SubTask[]>(seed?.subTasks ?? []);
   const [newSubTask, setNewSubTask] = useState("");
   const [newSubTaskEst, setNewSubTaskEst] = useState("");
   const [newSubTaskDate, setNewSubTaskDate] = useState("");
-  const [manualProgress, setManualProgress] = useState(initial?.manualProgress ?? 0);
+  const [expandedStepId, setExpandedStepId] = useState<string | null>(null);
+  const [stepLinkDrafts, setStepLinkDrafts] = useState<
+    Record<string, { label: string; url: string }>
+  >({});
+  const [manualProgress, setManualProgress] = useState(seed?.manualProgress ?? 0);
   const [estimateHours, setEstimateHours] = useState(() => {
-    if (!initial?.estimateMinutes) return "";
-    return String(Math.round((initial.estimateMinutes / 60) * 100) / 100);
+    if (!seed?.estimateMinutes) return "";
+    return String(Math.round((seed.estimateMinutes / 60) * 100) / 100);
   });
-  const [linkedEventId, setLinkedEventId] = useState(initial?.linkedEventId ?? "");
-  const [moduleId, setModuleId] = useState(initial?.moduleId ?? "");
-  const [examId, setExamId] = useState(initial?.examId ?? "");
+  const [linkedEventId, setLinkedEventId] = useState(seed?.linkedEventId ?? "");
+  const [moduleId, setModuleId] = useState(seed?.moduleId ?? "");
+  const [examId, setExamId] = useState(seed?.examId ?? "");
   const [saving, setSaving] = useState(false);
 
   const selectedExam = exams.find((exam) => exam._id === examId) ?? null;
@@ -121,6 +135,52 @@ export function TodoModal({
     );
   };
 
+  const getStepLinkDraft = (id: string) =>
+    stepLinkDrafts[id] ?? { label: "", url: "" };
+
+  const setStepLinkDraft = (
+    id: string,
+    patch: Partial<{ label: string; url: string }>,
+  ) => {
+    setStepLinkDrafts((prev) => ({
+      ...prev,
+      [id]: { ...(prev[id] ?? { label: "", url: "" }), ...patch },
+    }));
+  };
+
+  const addSubTaskLink = (subTaskId: string) => {
+    const draft = getStepLinkDraft(subTaskId);
+    const url = draft.url.trim();
+    if (!url) return;
+    const label = draft.label.trim();
+    const newLink: SubTaskLink = label ? { label, url } : { url };
+    setSubTasks((prev) =>
+      prev.map((st) =>
+        st.id === subTaskId
+          ? { ...st, links: [...(st.links ?? []), newLink] }
+          : st,
+      ),
+    );
+    setStepLinkDrafts((prev) => {
+      const next = { ...prev };
+      delete next[subTaskId];
+      return next;
+    });
+  };
+
+  const removeSubTaskLink = (subTaskId: string, linkIndex: number) => {
+    setSubTasks((prev) =>
+      prev.map((st) => {
+        if (st.id !== subTaskId) return st;
+        const nextLinks = (st.links ?? []).filter((_, i) => i !== linkIndex);
+        return {
+          ...st,
+          links: nextLinks.length > 0 ? nextLinks : undefined,
+        };
+      }),
+    );
+  };
+
   const moveSubTask = (index: number, dir: -1 | 1) => {
     setSubTasks((prev) => {
       const target = index + dir;
@@ -151,10 +211,30 @@ export function TodoModal({
           },
         ]
       : subTasks;
-    const cleanedSubTasks = finalSubTasks.map((st) => ({
-      ...st,
-      title: st.title.trim() || st.title,
-    }));
+    const cleanedSubTasks = finalSubTasks.map((st) => {
+      const draft = stepLinkDrafts[st.id];
+      const pendingUrl = draft?.url.trim() ?? "";
+      const pendingLabel = draft?.label.trim() ?? "";
+      const mergedLinks: SubTaskLink[] = [
+        ...(st.links ?? []),
+        ...(pendingUrl
+          ? [pendingLabel ? { label: pendingLabel, url: pendingUrl } : { url: pendingUrl }]
+          : []),
+      ];
+      const normalizedLinks = mergedLinks
+        .map((link) => {
+          const url = link.url.trim();
+          const label = link.label?.trim();
+          return url ? (label ? { label, url } : { url }) : null;
+        })
+        .filter((link): link is SubTaskLink => link !== null);
+      return {
+        ...st,
+        title: st.title.trim() || st.title,
+        notes: st.notes?.trim() || undefined,
+        links: normalizedLinks.length > 0 ? normalizedLinks : undefined,
+      };
+    });
     setSaving(true);
     try {
       const ok = await onSubmit({
@@ -376,97 +456,249 @@ export function TodoModal({
 
             {subTasks.length > 0 && (
               <div className="space-y-1.5">
-                {subTasks.map((subTask, index) => (
-                  <div
-                    key={subTask.id}
-                    className="space-y-1.5 rounded-lg border border-rose-100 bg-white p-2"
-                  >
-                    <div className="flex items-center gap-1.5">
-                      <div className="flex flex-col">
-                        <button
-                          type="button"
-                          onClick={() => moveSubTask(index, -1)}
-                          disabled={index === 0}
-                          aria-label={`Move ${subTask.title} up`}
-                          className="text-[10px] leading-none text-stone-300 hover:text-stone-600 disabled:opacity-25"
-                        >
-                          ▲
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => moveSubTask(index, 1)}
-                          disabled={index === subTasks.length - 1}
-                          aria-label={`Move ${subTask.title} down`}
-                          className="text-[10px] leading-none text-stone-300 hover:text-stone-600 disabled:opacity-25"
-                        >
-                          ▼
-                        </button>
+                {subTasks.map((subTask, index) => {
+                  const noteCount = subTask.notes?.trim() ? 1 : 0;
+                  const linkCount = subTask.links?.length ?? 0;
+                  const detailCount = noteCount + linkCount;
+                  const detailsExpanded = expandedStepId === subTask.id;
+                  const linkDraft = getStepLinkDraft(subTask.id);
+                  return (
+                    <div
+                      key={subTask.id}
+                      className={`overflow-hidden rounded-lg border bg-white ${
+                        detailsExpanded ? "border-lavender-300" : "border-rose-100"
+                      }`}
+                    >
+                      <div className="space-y-1.5 p-2">
+                        <div className="flex items-center gap-1.5">
+                          <div className="flex flex-col">
+                            <button
+                              type="button"
+                              onClick={() => moveSubTask(index, -1)}
+                              disabled={index === 0}
+                              aria-label={`Move ${subTask.title} up`}
+                              className="text-[10px] leading-none text-stone-300 hover:text-stone-600 disabled:opacity-25"
+                            >
+                              ▲
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => moveSubTask(index, 1)}
+                              disabled={index === subTasks.length - 1}
+                              aria-label={`Move ${subTask.title} down`}
+                              className="text-[10px] leading-none text-stone-300 hover:text-stone-600 disabled:opacity-25"
+                            >
+                              ▼
+                            </button>
+                          </div>
+                          <input
+                            type="text"
+                            value={subTask.title}
+                            onChange={(e) =>
+                              patchLocalSubTask(subTask.id, { title: e.target.value })
+                            }
+                            aria-label="Step title"
+                            className={`min-w-0 flex-1 rounded-lg border border-cream-200 px-2 py-1 text-xs font-semibold focus:border-rose-300 focus:outline-none focus:ring-1 focus:ring-rose-300 ${
+                              subTask.done
+                                ? "text-stone-400 line-through"
+                                : "text-stone-700"
+                            }`}
+                          />
+                          <IconButton
+                            label={`Remove ${subTask.title}`}
+                            onClick={() => {
+                              setSubTasks((prev) =>
+                                prev.filter((st) => st.id !== subTask.id),
+                              );
+                              setExpandedStepId((prev) =>
+                                prev === subTask.id ? null : prev,
+                              );
+                              setStepLinkDrafts((prev) => {
+                                if (!(subTask.id in prev)) return prev;
+                                const next = { ...prev };
+                                delete next[subTask.id];
+                                return next;
+                              });
+                            }}
+                          >
+                            <TrashIcon className="h-3.5 w-3.5" />
+                          </IconButton>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2 pl-5">
+                          <label className="flex items-center gap-1 text-[10px] font-bold text-stone-400">
+                            <span>Est</span>
+                            <input
+                              type="number"
+                              min={0}
+                              step={5}
+                              value={subTask.estimateMinutes ?? ""}
+                              onChange={(e) => {
+                                const val = e.target.value.trim();
+                                const n = Number(val);
+                                patchLocalSubTask(subTask.id, {
+                                  estimateMinutes:
+                                    val && Number.isFinite(n) && n > 0
+                                      ? Math.round(n)
+                                      : undefined,
+                                });
+                              }}
+                              placeholder="min"
+                              aria-label={`Estimate in minutes for ${subTask.title}`}
+                              className="w-16 rounded-md border border-cream-200 px-1.5 py-0.5 text-[11px] font-semibold text-stone-600 focus:border-rose-300 focus:outline-none"
+                            />
+                            <span>m</span>
+                          </label>
+                          <label className="flex items-center gap-1 text-[10px] font-bold text-stone-400">
+                            <span>Plan</span>
+                            <input
+                              type="date"
+                              value={subTask.plannedDate ?? ""}
+                              onChange={(e) =>
+                                patchLocalSubTask(subTask.id, {
+                                  plannedDate: e.target.value || undefined,
+                                })
+                              }
+                              aria-label={`Planned date for ${subTask.title}`}
+                              className="rounded-md border border-cream-200 px-1.5 py-0.5 text-[11px] font-semibold text-stone-600 focus:border-rose-300 focus:outline-none"
+                            />
+                          </label>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setExpandedStepId((prev) =>
+                                prev === subTask.id ? null : subTask.id,
+                              )
+                            }
+                            aria-expanded={detailsExpanded}
+                            className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[10px] font-bold transition-colors ${
+                              detailsExpanded
+                                ? "border-lavender-300 bg-lavender-100 text-lavender-600 hover:bg-lavender-200"
+                                : "border-lavender-200/70 bg-lavender-50 text-lavender-600 hover:bg-lavender-100"
+                            }`}
+                          >
+                            <ExternalLinkIcon className="h-2.5 w-2.5" />
+                            <span>
+                              {detailCount > 0
+                                ? `Notes & links (${detailCount})`
+                                : "Add notes / links"}
+                            </span>
+                          </button>
+                        </div>
                       </div>
-                      <input
-                        type="text"
-                        value={subTask.title}
-                        onChange={(e) =>
-                          patchLocalSubTask(subTask.id, { title: e.target.value })
-                        }
-                        aria-label="Step title"
-                        className={`min-w-0 flex-1 rounded-lg border border-cream-200 px-2 py-1 text-xs font-semibold focus:border-rose-300 focus:outline-none focus:ring-1 focus:ring-rose-300 ${
-                          subTask.done
-                            ? "text-stone-400 line-through"
-                            : "text-stone-700"
-                        }`}
-                      />
-                      <IconButton
-                        label={`Remove ${subTask.title}`}
-                        onClick={() =>
-                          setSubTasks((prev) =>
-                            prev.filter((st) => st.id !== subTask.id),
-                          )
-                        }
-                      >
-                        <TrashIcon className="h-3.5 w-3.5" />
-                      </IconButton>
+
+                      {detailsExpanded && (
+                        <div className="space-y-2.5 border-t border-cream-100 bg-cream-50/70 px-3 py-2.5">
+                          <div>
+                            <label className="mb-1 block text-[9px] font-bold uppercase tracking-wider text-stone-400">
+                              Notes
+                            </label>
+                            <textarea
+                              value={subTask.notes ?? ""}
+                              onChange={(e) =>
+                                patchLocalSubTask(subTask.id, {
+                                  notes: e.target.value,
+                                })
+                              }
+                              rows={2}
+                              placeholder="Notes for this step…"
+                              aria-label={`Notes for ${subTask.title}`}
+                              className="w-full resize-none rounded-lg border border-cream-200 bg-white px-2.5 py-1.5 text-xs font-medium text-stone-700 placeholder-stone-300 focus:border-lavender-300 focus:outline-none focus:ring-1 focus:ring-lavender-300"
+                            />
+                          </div>
+
+                          <div>
+                            <p className="mb-1 text-[9px] font-bold uppercase tracking-wider text-stone-400">
+                              Links
+                            </p>
+                            {subTask.links && subTask.links.length > 0 && (
+                              <div className="mb-1.5 flex flex-wrap gap-1.5">
+                                {subTask.links.map((link, linkIdx) => {
+                                  const href = safeLinkUrl(link.url);
+                                  const text = link.label || link.url;
+                                  return (
+                                    <span
+                                      key={`${link.url}-${linkIdx}`}
+                                      className="inline-flex max-w-full items-center gap-1 rounded-md border border-lavender-200 bg-lavender-50 px-2 py-0.5 text-[11px] font-semibold text-lavender-600"
+                                    >
+                                      {href ? (
+                                        <a
+                                          href={href}
+                                          target="_blank"
+                                          rel="noopener noreferrer"
+                                          className="inline-flex min-w-0 items-center gap-1 hover:underline"
+                                        >
+                                          <ExternalLinkIcon className="h-2.5 w-2.5 flex-shrink-0" />
+                                          <span className="max-w-[12rem] truncate">
+                                            {text}
+                                          </span>
+                                        </a>
+                                      ) : (
+                                        <span className="max-w-[12rem] truncate text-stone-500">
+                                          {text}
+                                        </span>
+                                      )}
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          removeSubTaskLink(subTask.id, linkIdx)
+                                        }
+                                        aria-label={`Remove link ${text}`}
+                                        className="ml-0.5 flex-shrink-0 rounded text-lavender-400 transition-colors hover:text-rose-500"
+                                      >
+                                        <CloseIcon className="h-3 w-3" />
+                                      </button>
+                                    </span>
+                                  );
+                                })}
+                              </div>
+                            )}
+
+                            <div className="flex flex-wrap gap-1.5">
+                              <input
+                                type="text"
+                                value={linkDraft.label}
+                                onChange={(e) =>
+                                  setStepLinkDraft(subTask.id, {
+                                    label: e.target.value,
+                                  })
+                                }
+                                placeholder="Label (optional)"
+                                aria-label={`Link label for ${subTask.title}`}
+                                className="w-28 rounded-lg border border-cream-200 bg-white px-2 py-1 text-xs font-medium text-stone-700 placeholder-stone-300 focus:border-lavender-300 focus:outline-none"
+                              />
+                              <input
+                                type="text"
+                                value={linkDraft.url}
+                                onChange={(e) =>
+                                  setStepLinkDraft(subTask.id, {
+                                    url: e.target.value,
+                                  })
+                                }
+                                onKeyDown={(e) => {
+                                  if (e.key === "Enter") {
+                                    e.preventDefault();
+                                    addSubTaskLink(subTask.id);
+                                  }
+                                }}
+                                placeholder="https://…"
+                                aria-label={`Link URL for ${subTask.title}`}
+                                className="min-w-[130px] flex-1 rounded-lg border border-cream-200 bg-white px-2 py-1 text-xs font-medium text-stone-700 placeholder-stone-300 focus:border-lavender-300 focus:outline-none"
+                              />
+                              <button
+                                type="button"
+                                onClick={() => addSubTaskLink(subTask.id)}
+                                disabled={!linkDraft.url.trim()}
+                                className="rounded-lg bg-lavender-100 px-2.5 py-1 text-[10px] font-bold text-lavender-600 transition-colors hover:bg-lavender-200 disabled:opacity-40"
+                              >
+                                + Add
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+                      )}
                     </div>
-                    <div className="flex flex-wrap items-center gap-2 pl-5">
-                      <label className="flex items-center gap-1 text-[10px] font-bold text-stone-400">
-                        <span>Est</span>
-                        <input
-                          type="number"
-                          min={0}
-                          step={5}
-                          value={subTask.estimateMinutes ?? ""}
-                          onChange={(e) => {
-                            const val = e.target.value.trim();
-                            const n = Number(val);
-                            patchLocalSubTask(subTask.id, {
-                              estimateMinutes:
-                                val && Number.isFinite(n) && n > 0
-                                  ? Math.round(n)
-                                  : undefined,
-                            });
-                          }}
-                          placeholder="min"
-                          aria-label={`Estimate in minutes for ${subTask.title}`}
-                          className="w-16 rounded-md border border-cream-200 px-1.5 py-0.5 text-[11px] font-semibold text-stone-600 focus:border-rose-300 focus:outline-none"
-                        />
-                        <span>m</span>
-                      </label>
-                      <label className="flex items-center gap-1 text-[10px] font-bold text-stone-400">
-                        <span>Plan</span>
-                        <input
-                          type="date"
-                          value={subTask.plannedDate ?? ""}
-                          onChange={(e) =>
-                            patchLocalSubTask(subTask.id, {
-                              plannedDate: e.target.value || undefined,
-                            })
-                          }
-                          aria-label={`Planned date for ${subTask.title}`}
-                          className="rounded-md border border-cream-200 px-1.5 py-0.5 text-[11px] font-semibold text-stone-600 focus:border-rose-300 focus:outline-none"
-                        />
-                      </label>
-                    </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
 

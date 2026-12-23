@@ -67,6 +67,7 @@ export async function createExamForUser(
     title: string;
     date: string;
     time?: string;
+    endTime?: string;
     location?: string;
     notes?: string;
     moduleId?: Id<"modules">;
@@ -75,11 +76,17 @@ export async function createExamForUser(
   const title = args.title.trim();
   if (!title) throw new Error("Exam title is required");
   if (args.moduleId) await assertModuleOwned(ctx, userId, args.moduleId);
+  const time = optionalTime(args.time);
+  const endTime = optionalTime(args.endTime);
+  if (time && endTime && endTime <= time) {
+    throw new Error("Exam end time must be after start time");
+  }
   return await ctx.db.insert("exams", {
     userId,
     title,
     date: requireDate(args.date),
-    time: optionalTime(args.time),
+    time,
+    endTime,
     location: optionalText(args.location),
     notes: optionalText(args.notes),
     moduleId: args.moduleId,
@@ -95,6 +102,7 @@ export async function updateExamForUser(
     title?: string;
     date?: string;
     time?: string | null;
+    endTime?: string | null;
     location?: string | null;
     notes?: string | null;
     moduleId?: Id<"modules"> | null;
@@ -111,6 +119,14 @@ export async function updateExamForUser(
   }
   if (args.date !== undefined) patch.date = requireDate(args.date);
   if (args.time !== undefined) patch.time = optionalTime(args.time);
+  if (args.endTime !== undefined) patch.endTime = optionalTime(args.endTime);
+  const effectiveTime =
+    args.time !== undefined ? (patch.time as string | undefined) : exam.time;
+  const effectiveEndTime =
+    args.endTime !== undefined ? (patch.endTime as string | undefined) : exam.endTime;
+  if (effectiveTime && effectiveEndTime && effectiveEndTime <= effectiveTime) {
+    throw new Error("Exam end time must be after start time");
+  }
   if (args.location !== undefined) patch.location = optionalText(args.location);
   if (args.notes !== undefined) patch.notes = optionalText(args.notes);
   if (args.moduleId !== undefined) {
@@ -160,6 +176,7 @@ export const create = mutation({
     title: v.string(),
     date: v.string(),
     time: v.optional(v.string()),
+    endTime: v.optional(v.string()),
     location: v.optional(v.string()),
     notes: v.optional(v.string()),
     moduleId: v.optional(v.id("modules")),
@@ -177,6 +194,7 @@ export const update = mutation({
     title: v.optional(v.string()),
     date: v.optional(v.string()),
     time: v.optional(v.union(v.string(), v.null())),
+    endTime: v.optional(v.union(v.string(), v.null())),
     location: v.optional(v.union(v.string(), v.null())),
     notes: v.optional(v.union(v.string(), v.null())),
     moduleId: v.optional(v.union(v.id("modules"), v.null())),

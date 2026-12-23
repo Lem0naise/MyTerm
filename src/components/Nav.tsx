@@ -3,6 +3,7 @@ import { BrandMark, BrandWordmark } from "./Brand";
 import { APP_NAME } from "../lib/brand";
 import { getTabDocumentTitle, TAB_LABELS, type Tab } from "../lib/tabs";
 import {
+  AcademicCapIcon,
   CalendarIcon,
   HomeIcon,
   ListIcon,
@@ -17,8 +18,20 @@ const TAB_ICONS = {
   today: CalendarIcon,
   todos: ListIcon,
   focus: TimerIcon,
+  exams: AcademicCapIcon,
   settings: SettingsIcon,
 };
+
+const DESKTOP_TABS: { id: Tab; shortcut: string }[] = [
+  { id: "combined", shortcut: "1" },
+  { id: "today", shortcut: "2" },
+  { id: "todos", shortcut: "3" },
+  { id: "focus", shortcut: "4" },
+  { id: "exams", shortcut: "5" },
+  { id: "settings", shortcut: "6" },
+];
+
+const MOBILE_TABS: Tab[] = ["combined", "today", "todos", "focus", "settings"];
 
 interface Props {
   activeTab: Tab;
@@ -38,14 +51,6 @@ export function Nav({
   useEffect(() => {
     document.title = getTabDocumentTitle(activeTab);
   }, [activeTab]);
-
-  const tabs: { id: Tab; shortcut: string }[] = [
-    { id: "combined", shortcut: "1" },
-    { id: "today", shortcut: "2" },
-    { id: "todos", shortcut: "3" },
-    { id: "focus", shortcut: "4" },
-    { id: "settings", shortcut: "5" },
-  ];
 
   const badge = (compact: boolean) =>
     todoBadge !== undefined && todoBadge > 0 ? (
@@ -96,7 +101,7 @@ export function Nav({
           </span>
         </button>
 
-        {tabs.map((tab) => {
+        {DESKTOP_TABS.map((tab) => {
           const Icon = TAB_ICONS[tab.id];
           const active = activeTab === tab.id;
           return (
@@ -139,14 +144,14 @@ export function Nav({
         }`}
       >
         <div className="flex">
-          {tabs.map((tab) => {
-            const Icon = TAB_ICONS[tab.id];
-            const active = activeTab === tab.id;
+          {MOBILE_TABS.map((tabId) => {
+            const Icon = TAB_ICONS[tabId];
+            const active = activeTab === tabId;
             return (
               <button
-                key={tab.id}
+                key={tabId}
                 type="button"
-                onClick={() => onTabChange(tab.id)}
+                onClick={() => onTabChange(tabId)}
                 aria-current={active ? "page" : undefined}
                 className={`relative flex flex-1 flex-col items-center gap-0.5 py-2.5 transition-colors ${
                   active ? "text-rose-500" : "text-stone-400"
@@ -154,9 +159,9 @@ export function Nav({
               >
                 <div className="relative">
                   <Icon />
-                  {tab.id === "todos" && badge(true)}
+                  {tabId === "todos" && badge(true)}
                 </div>
-                <span className="text-[10px] font-medium">{TAB_LABELS[tab.id]}</span>
+                <span className="text-[10px] font-medium">{TAB_LABELS[tabId]}</span>
               </button>
             );
           })}

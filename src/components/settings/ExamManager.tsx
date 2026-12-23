@@ -1,6 +1,11 @@
 import { useState } from "react";
 import { getTodayLocal } from "../../lib/date";
+import { formatDuration } from "../../lib/duration";
 import { formatShortDate } from "../../lib/tasks";
+import {
+  durationBetweenTimes,
+  formatExamTimeRange,
+} from "../../lib/timetableStatus";
 import type { Exam, ExamInput, ExamPatch, Module } from "../../lib/types";
 import { useConfirm } from "../ui/confirmContext";
 import { Button } from "../ui/Button";
@@ -12,6 +17,7 @@ function toExamPatch(input: ExamInput, includeModule: boolean): ExamPatch {
     title: input.title.trim(),
     date: input.date.trim(),
     time: input.time?.trim() ? input.time.trim() : null,
+    endTime: input.endTime?.trim() ? input.endTime.trim() : null,
     location: input.location?.trim() ? input.location.trim() : null,
     notes: input.notes?.trim() ? input.notes.trim() : null,
   };
@@ -41,6 +47,7 @@ export function ExamForm({
   const [title, setTitle] = useState(initial?.title ?? "");
   const [date, setDate] = useState(initial?.date ?? getTodayLocal());
   const [time, setTime] = useState(initial?.time ?? "");
+  const [endTime, setEndTime] = useState(initial?.endTime ?? "");
   const [location, setLocation] = useState(initial?.location ?? "");
   const [notes, setNotes] = useState(initial?.notes ?? "");
   const [moduleId, setModuleId] = useState(
@@ -48,6 +55,17 @@ export function ExamForm({
   );
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
+
+  const trimmedTime = time.trim();
+  const trimmedEndTime = endTime.trim();
+  const timeRangeInvalid =
+    Boolean(trimmedTime) &&
+    Boolean(trimmedEndTime) &&
+    trimmedEndTime <= trimmedTime;
+  const durationMinutes =
+    trimmedTime && trimmedEndTime && !timeRangeInvalid
+      ? durationBetweenTimes(trimmedTime, trimmedEndTime)
+      : null;
 
   const handleSubmit = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -61,13 +79,18 @@ export function ExamForm({
       setError("Choose an exam date.");
       return;
     }
+    if (timeRangeInvalid) {
+      setError("End time must be after start time");
+      return;
+    }
     setError("");
     setSaving(true);
     try {
       const ok = await onSubmit({
         title: trimmedTitle,
         date: trimmedDate,
-        time: time.trim() || undefined,
+        time: trimmedTime || undefined,
+        endTime: trimmedEndTime || undefined,
         location: location.trim() || undefined,
         notes: notes.trim() || undefined,
         moduleId: showModuleSelect
@@ -111,12 +134,32 @@ export function ExamForm({
         </Field>
       </div>
 
-      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-        <Field label="Time" hint="optional">
+      <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+        <Field label="Start time" hint="optional">
           <TextInput
             type="time"
             value={time}
-            onChange={(event) => setTime(event.target.value)}
+            onChange={(event) => {
+              setTime(event.target.value);
+              if (error) setError("");
+            }}
+          />
+        </Field>
+        <Field
+          label="End time"
+          hint={
+            durationMinutes !== null
+              ? formatDuration(durationMinutes)
+              : "optional"
+          }
+        >
+          <TextInput
+            type="time"
+            value={endTime}
+            onChange={(event) => {
+              setEndTime(event.target.value);
+              if (error) setError("");
+            }}
           />
         </Field>
         <Field label="Location" hint="optional">
@@ -127,6 +170,12 @@ export function ExamForm({
           />
         </Field>
       </div>
+
+      {timeRangeInvalid && !error && (
+        <p className="rounded-lg bg-rose-50 px-2.5 py-1.5 text-[11px] font-bold text-rose-500">
+          End time must be after start time
+        </p>
+      )}
 
       {showModuleSelect && modules && modules.length > 0 && (
         <Field label="Module" hint="optional">
@@ -200,7 +249,8 @@ export function ExamRow({
   }
 
   const metaParts = [formatShortDate(exam.date)];
-  if (exam.time) metaParts.push(exam.time);
+  const timeRange = formatExamTimeRange(exam.time, exam.endTime);
+  if (timeRange) metaParts.push(timeRange);
   if (exam.location) metaParts.push(exam.location);
 
   const handleDelete = async () => {

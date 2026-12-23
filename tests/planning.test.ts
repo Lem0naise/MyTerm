@@ -241,7 +241,14 @@ describe("convex/lib/planning budgets, exams, and rescheduler", () => {
 
   it("computes exam countdowns across direct examId and fallback moduleId", () => {
     const exams: ExamLike[] = [
-      { _id: "ex1", title: "Algorithms Final", date: "2026-10-15", moduleId: "m1" },
+      {
+        _id: "ex1",
+        title: "Algorithms Final",
+        date: "2026-10-15",
+        time: "09:30",
+        endTime: "11:30",
+        moduleId: "m1",
+      },
     ];
     const todos: TodoPlanningLike[] = [
       {
@@ -272,6 +279,8 @@ describe("convex/lib/planning budgets, exams, and rescheduler", () => {
     expect(countdowns).toHaveLength(1);
     expect(countdowns[0]).toMatchObject({
       examId: "ex1",
+      time: "09:30",
+      endTime: "11:30",
       daysLeft: 5,
       studyDaysLeft: 3, // 10, 11, 14 (12-13 blocked)
       linkedTaskCount: 2,

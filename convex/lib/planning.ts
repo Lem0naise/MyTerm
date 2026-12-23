@@ -75,6 +75,7 @@ export interface ExamLike {
   title: string;
   date: string;
   time?: string;
+  endTime?: string;
   location?: string;
   notes?: string;
 }
@@ -149,6 +150,7 @@ export interface ExamCountdown {
   title: string;
   date: string;
   time?: string;
+  endTime?: string;
   location?: string;
   notes?: string;
   moduleId?: string;
@@ -645,6 +647,7 @@ export function computeExamCountdowns(
         title: exam.title,
         date: exam.date,
         time: exam.time,
+        endTime: exam.endTime,
         location: exam.location,
         notes: exam.notes,
         moduleId: exam.moduleId,

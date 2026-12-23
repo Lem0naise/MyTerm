@@ -12,6 +12,7 @@ import {
   formatShortDate,
   type ExamCountdown,
 } from "../../lib/tasks";
+import { formatExamTimeRange } from "../../lib/timetableStatus";
 import { Badge } from "../ui/Feedback";
 
 function daysLeftPill(daysLeft: number): { label: string; className: string } {
@@ -36,11 +37,13 @@ function daysLeftPill(daysLeft: number): { label: string; className: string } {
 export function ExamCountdownBanner({
   today,
   onSelectExam,
+  onGoToExams,
   compact = false,
   className,
 }: {
   today: string;
   onSelectExam?: (exam: ExamCountdown) => void;
+  onGoToExams?: () => void;
   compact?: boolean;
   className?: string;
 }) {
@@ -66,13 +69,24 @@ export function ExamCountdownBanner({
 
   return (
     <section className={cx("space-y-2", className)}>
-      <div className="flex items-center gap-2">
-        <h2 className="font-hand text-2xl leading-none text-stone-600">
-          upcoming exams
-        </h2>
-        <span className="rounded bg-cream-200 px-1.5 py-0.5 text-[10px] font-bold text-stone-500">
-          {countdowns.length}
-        </span>
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2">
+          <h2 className="font-hand text-2xl leading-none text-stone-600">
+            upcoming exams
+          </h2>
+          <span className="rounded bg-cream-200 px-1.5 py-0.5 text-[10px] font-bold text-stone-500">
+            {countdowns.length}
+          </span>
+        </div>
+        {onGoToExams && (
+          <button
+            type="button"
+            onClick={onGoToExams}
+            className="text-[11px] font-bold text-stone-400 transition-colors hover:text-rose-500"
+          >
+            All exams →
+          </button>
+        )}
       </div>
 
       <div
@@ -87,7 +101,8 @@ export function ExamCountdownBanner({
           const pill = daysLeftPill(exam.daysLeft);
 
           const metaParts = [formatShortDate(exam.date)];
-          if (exam.time) metaParts.push(exam.time);
+          const timeRange = formatExamTimeRange(exam.time, exam.endTime);
+          if (timeRange) metaParts.push(timeRange);
           if (exam.location) metaParts.push(exam.location);
           const showStudyDays = exam.studyDaysLeft !== exam.daysLeft;
 

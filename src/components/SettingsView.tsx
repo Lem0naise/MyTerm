@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { useGuest } from "../hooks/useGuestMode";
 import { AccountPanel, GuestAccountPanel } from "./AccountPanel";
+import { Button } from "./ui/Button";
 import { PageHeader, PageShell } from "./ui/PageShell";
 import { DataSettings } from "./settings/DataSettings";
 import { FocusSettings } from "./settings/FocusSettings";
@@ -49,9 +50,11 @@ function writeSectionHash(next: Section): void {
 export function SettingsView({
   onSignOut,
   onNavigateToAuth,
+  onGoToExams,
 }: {
   onSignOut: () => void;
   onNavigateToAuth: () => void;
+  onGoToExams?: () => void;
 }) {
   const { isGuest } = useGuest();
   const sections = isGuest ? GUEST_SECTIONS : ALL_SECTIONS;
@@ -85,6 +88,13 @@ export function SettingsView({
             ? "Device preferences · data stays in this browser"
             : "Timetable, modules, focus and account"
         }
+        actions={
+          onGoToExams ? (
+            <Button variant="secondary" size="sm" onClick={onGoToExams}>
+              Exams →
+            </Button>
+          ) : undefined
+        }
       />
 
       <div
@@ -114,7 +124,9 @@ export function SettingsView({
       </div>
 
       {activeSection === "timetable" && !isGuest && <TimetableSettings />}
-      {activeSection === "modules" && !isGuest && <ModulesSettings />}
+      {activeSection === "modules" && !isGuest && (
+        <ModulesSettings onGoToExams={onGoToExams} />
+      )}
       {activeSection === "focus" && <FocusSettings />}
       {activeSection === "data" && <DataSettings />}
       {activeSection === "mcp" && <McpSettings />}
