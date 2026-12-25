@@ -96,6 +96,7 @@ function optimisticPatchSubTask(
     done?: boolean;
     estimateMinutes?: number | null;
     plannedDate?: string | null;
+    plannedStartTime?: string | null;
     focusDate?: string | null;
     dismissedDate?: string | null;
     notes?: string | null;
@@ -168,7 +169,12 @@ export interface TodoActions {
     items: { id: string; subTaskId?: string }[],
   ) => Promise<void>;
   applyReschedule: (
-    moves: { id: string; subTaskId: string; plannedDate: string }[],
+    moves: {
+      id: string;
+      subTaskId: string;
+      plannedDate: string;
+      plannedStartTime?: string | null;
+    }[],
   ) => Promise<void>;
   snooze: (id: string, until?: string) => Promise<void>;
   bulkUpdate: (edits: BulkTodoEdit[]) => Promise<void>;
@@ -547,6 +553,9 @@ export function useTodos(options: { includeCompleted?: boolean } = {}) {
                 id: m.id as Id<"todos">,
                 subTaskId: m.subTaskId,
                 plannedDate: m.plannedDate,
+                ...(m.plannedStartTime !== undefined
+                  ? { plannedStartTime: m.plannedStartTime }
+                  : {}),
               })),
             });
           }

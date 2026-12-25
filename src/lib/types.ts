@@ -15,6 +15,7 @@ export type SubTask = {
   completedAt?: number;
   estimateMinutes?: number;
   plannedDate?: string;
+  plannedStartTime?: string;
   focusDate?: string;
   focusOrder?: number;
   dismissedDate?: string;
@@ -28,6 +29,7 @@ export type SubTaskPatch = {
   done?: boolean;
   estimateMinutes?: number | null;
   plannedDate?: string | null;
+  plannedStartTime?: string | null;
   focusDate?: string | null;
   dismissedDate?: string | null;
   notes?: string | null;

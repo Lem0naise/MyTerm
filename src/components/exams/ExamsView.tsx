@@ -5,6 +5,7 @@ import { usePlanning } from "../../data/usePlanning";
 import { useAggregatedSpent } from "../../data/usePomoSessions";
 import { useTodos } from "../../data/useTodos";
 import { useTodayLocal } from "../../hooks/useTodayLocal";
+import { navigateToSchedule } from "../../hooks/useHashTab";
 import { cx } from "../../lib/cx";
 import { formatCompactDuration, formatDuration } from "../../lib/duration";
 import { renderLinkedText } from "../../lib/linkify";
@@ -13,6 +14,8 @@ import {
   computeExamCountdowns,
   computeProjectProgress,
   formatShortDate,
+  subTaskSpentKey,
+  type AggregatedSpent,
 } from "../../lib/tasks";
 import {
   durationBetweenTimes,
@@ -54,6 +57,38 @@ function linkedTodosForExam(exam: Exam, todos: Todo[]): Todo[] {
       (todo.examId === exam._id ||
         (!todo.examId && Boolean(exam.moduleId) && todo.moduleId === exam.moduleId)),
   );
+}
+
+function examStepAllocation(linked: Todo[], spent: AggregatedSpent) {
+  let plannedMinutes = 0;
+  let unscheduledMinutes = 0;
+  let unscheduledCount = 0;
+
+  for (const todo of linked) {
+    for (const subTask of todo.subTasks ?? []) {
+      if (subTask.done) continue;
+      const estimate =
+        subTask.estimateMinutes && subTask.estimateMinutes > 0
+          ? subTask.estimateMinutes
+          : 0;
+      const spentMinutes =
+        spent.bySubTask.get(subTaskSpentKey(todo._id, subTask.id))?.minutes ?? 0;
+      const remaining =
+        estimate > 0 ? Math.max(0, Math.round(estimate) - spentMinutes) : 0;
+      if (subTask.plannedDate) {
+        plannedMinutes += remaining;
+      } else {
+        unscheduledMinutes += remaining;
+        unscheduledCount += 1;
+      }
+    }
+  }
+
+  return {
+    plannedMinutes: Math.round(plannedMinutes),
+    unscheduledMinutes: Math.round(unscheduledMinutes),
+    unscheduledCount,
+  };
 }
 
 export function ExamsView({
@@ -150,20 +185,29 @@ export function ExamsView({
         title="exams"
         subtitle={subtitle}
         actions={
-          <Button
-            variant={adding ? "ghost" : "primary"}
-            size="md"
-            onClick={() => setAdding((prev) => !prev)}
-          >
-            {adding ? (
-              "Close"
-            ) : (
-              <>
-                <PlusIcon className="h-4 w-4" />
-                New exam
-              </>
-            )}
-          </Button>
+          <>
+            <Button
+              variant="secondary"
+              size="md"
+              onClick={() => navigateToSchedule({ view: "plan" })}
+            >
+              Study plan
+            </Button>
+            <Button
+              variant={adding ? "ghost" : "primary"}
+              size="md"
+              onClick={() => setAdding((prev) => !prev)}
+            >
+              {adding ? (
+                "Close"
+              ) : (
+                <>
+                  <PlusIcon className="h-4 w-4" />
+                  New exam
+                </>
+              )}
+            </Button>
+          </>
         }
       />
 
@@ -215,6 +259,11 @@ export function ExamsView({
             const timeRange = formatExamTimeRange(exam.time, exam.endTime);
             const duration = durationBetweenTimes(exam.time, exam.endTime);
             const linked = linkedTodosForExam(exam, openTodos);
+            const stepAllocation = examStepAllocation(linked, spent);
+            const hasUnscheduledSteps =
+              stepAllocation.unscheduledMinutes > 0 ||
+              stepAllocation.unscheduledCount > 0;
+            const hasPlannedSteps = stepAllocation.plannedMinutes > 0;
             const reschedulableProject = linked.find(
               (todo) => (todo.subTasks ?? []).some((st) => !st.done),
             );
@@ -335,6 +384,31 @@ export function ExamsView({
                     )}
                   </div>
 
+                  {(hasPlannedSteps || hasUnscheduledSteps) && (
+                    <p
+                      className={cx(
+                        "mt-1.5 text-[11px] font-bold",
+                        hasUnscheduledSteps ? "text-amber-700" : "text-stone-500",
+                      )}
+                    >
+                      {hasPlannedSteps
+                        ? `${formatCompactDuration(stepAllocation.plannedMinutes)} planned`
+                        : ""}
+                      {hasPlannedSteps && hasUnscheduledSteps ? " · " : ""}
+                      {hasUnscheduledSteps
+                        ? `${formatCompactDuration(stepAllocation.unscheduledMinutes)} unscheduled${
+                            stepAllocation.unscheduledCount > 0
+                              ? ` (${stepAllocation.unscheduledCount} ${
+                                  stepAllocation.unscheduledCount === 1
+                                    ? "step"
+                                    : "steps"
+                                })`
+                              : ""
+                          }`
+                        : ""}
+                    </p>
+                  )}
+
                   {linked.length > 0 && (
                     <div className="mt-2.5 space-y-1.5">
                       {linked.map((todo) => {
@@ -399,6 +473,15 @@ export function ExamsView({
                     onClick={() => onGoToScheduleDate(exam.date)}
                   >
                     View in schedule
+                  </Button>
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    onClick={() =>
+                      navigateToSchedule({ view: "plan", exam: exam._id })
+                    }
+                  >
+                    Revision plan
                   </Button>
                   {reschedulableProject && (
                     <Button

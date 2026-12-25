@@ -1,5 +1,6 @@
 import { useMemo, useState } from "react";
 import { usePlanning } from "../../data/usePlanning";
+import { navigateToSchedule } from "../../hooks/useHashTab";
 import { cx } from "../../lib/cx";
 import { formatDuration } from "../../lib/duration";
 import {
@@ -63,15 +64,23 @@ export function BehindScheduleSection({
           <span className="rounded-md bg-rose-100 px-1.5 py-0.5 text-[10px] font-bold text-rose-600">
             {pillText}
           </span>
-          <Button
-            variant="danger"
-            size="sm"
-            className="ml-auto"
-            onClick={() => onReschedule(undefined)}
-          >
-            <RotateIcon className="h-3 w-3" />
-            Auto-reschedule
-          </Button>
+          <div className="ml-auto flex items-center gap-1.5">
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => navigateToSchedule({ view: "plan" })}
+            >
+              Study plan
+            </Button>
+            <Button
+              variant="danger"
+              size="sm"
+              onClick={() => onReschedule(undefined)}
+            >
+              <RotateIcon className="h-3 w-3" />
+              Auto-reschedule
+            </Button>
+          </div>
         </div>
 
         {open && (

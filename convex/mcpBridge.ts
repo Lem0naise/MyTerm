@@ -1,7 +1,7 @@
 import { internalMutation, internalQuery } from "./_generated/server";
 import type { Id } from "./_generated/dataModel";
 import { v } from "convex/values";
-import { datesBetween, dayOfWeekYmd, isYmd } from "./lib/dates";
+import { datesBetween, dayOfWeekYmd, diffDaysYmd, isYmd } from "./lib/dates";
 import {
   computeDailyTotals,
   computeRangeStats,
@@ -12,6 +12,7 @@ import {
 } from "./lib/focusStats";
 import {
   aggregateSpent,
+  buildStudyPlanDays,
   computeBehindSchedule,
   computeExamCountdowns,
   computeProjectProgress,
@@ -21,6 +22,7 @@ import {
   planReschedule,
   selectCarryOverEntries,
   selectMyDayEntries,
+  selectUnscheduledSubTasks,
   subTaskSpentKey,
 } from "./lib/planning";
 import { getViewerForUser } from "./users";
@@ -591,6 +593,7 @@ export const getTaskFocusSummary = internalQuery({
             title: st.title,
             done: st.done,
             plannedDate: st.plannedDate ?? null,
+            plannedStartTime: st.plannedStartTime ?? null,
             estimateMinutes: est,
             spentMinutes,
             remainingMinutes:
@@ -631,6 +634,66 @@ export const getPlanningSettings = internalQuery({
   args: { userId: v.id("users") },
   handler: async (ctx, { userId }) => {
     return await getPlanningForUser(ctx, userId);
+  },
+});
+
+export const getStudyPlan = internalQuery({
+  args: {
+    userId: v.id("users"),
+    startDate: v.string(),
+    endDate: v.string(),
+    today: v.string(),
+    examId: v.optional(v.id("exams")),
+    moduleId: v.optional(v.id("modules")),
+  },
+  handler: async (ctx, { userId, startDate, endDate, today, examId, moduleId }) => {
+    if (!isYmd(startDate) || !isYmd(endDate) || !isYmd(today)) {
+      throw new Error("Invalid startDate, endDate, or today (expected YYYY-MM-DD)");
+    }
+    if (startDate > endDate) {
+      throw new Error("startDate must be on or before endDate");
+    }
+    if (diffDaysYmd(startDate, endDate) >= 62) {
+      throw new Error("Date range cannot exceed 62 days");
+    }
+
+    const [todos, exams, sessions, planning] = await Promise.all([
+      listTodosForUser(ctx, userId, true),
+      listExamsForUser(ctx, userId),
+      listPomoForUser(ctx, userId),
+      getPlanningForUser(ctx, userId),
+    ]);
+
+    const spent = aggregateSpent(sessions);
+    const days = buildStudyPlanDays({
+      startDate,
+      endDate,
+      todos,
+      exams,
+      spent,
+      planning: {
+        ...planning,
+        defaultDailyBudgetMinutes: planning.defaultDailyBudgetMinutes ?? undefined,
+      },
+      today,
+      filterExamId: examId,
+      filterModuleId: moduleId,
+    });
+    const unscheduled = selectUnscheduledSubTasks(todos, spent, today, {
+      examId,
+      moduleId,
+      exams,
+    });
+    const totalPlannedMinutes = days.reduce((sum, d) => sum + d.plannedMinutes, 0);
+
+    return {
+      startDate,
+      endDate,
+      totalPlannedMinutes,
+      unscheduledCount: unscheduled.length,
+      unscheduled,
+      days,
+    };
   },
 });
 
@@ -825,6 +888,7 @@ export const updateSubTasks = internalMutation({
     done: v.optional(v.boolean()),
     estimateMinutes: v.optional(v.union(v.number(), v.null())),
     plannedDate: CLEARABLE_STRING,
+    plannedStartTime: CLEARABLE_STRING,
     focusDate: CLEARABLE_STRING,
     dismissedDate: CLEARABLE_STRING,
     notes: CLEARABLE_STRING,
@@ -843,6 +907,7 @@ export const updateSubTasks = internalMutation({
       done,
       estimateMinutes,
       plannedDate,
+      plannedStartTime,
       focusDate,
       dismissedDate,
       notes,
@@ -864,6 +929,7 @@ export const updateSubTasks = internalMutation({
         done,
         estimateMinutes,
         plannedDate,
+        plannedStartTime,
         focusDate,
         dismissedDate,
         notes,
@@ -901,6 +967,7 @@ export const updateSubTasks = internalMutation({
           done: done ?? false,
           estimateMinutes: estimateMinutes ?? undefined,
           plannedDate: plannedDate ?? undefined,
+          plannedStartTime: plannedStartTime ?? undefined,
           focusDate: focusDate ?? undefined,
           dismissedDate: dismissedDate ?? undefined,
           notes: notes ?? undefined,

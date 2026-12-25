@@ -27,8 +27,29 @@ export function readHashQueryParam(key: string): string | null {
   return params.get(key);
 }
 
+export interface ScheduleNavParams {
+  view?: "day" | "week" | "plan";
+  date?: string;
+  exam?: string;
+  module?: string;
+}
+
+export function navigateToSchedule(params?: ScheduleNavParams): void {
+  if (!params) {
+    window.location.hash = "#/schedule";
+    return;
+  }
+  const qs = new URLSearchParams();
+  if (params.view) qs.set("view", params.view);
+  if (params.date) qs.set("date", params.date);
+  if (params.exam) qs.set("exam", params.exam);
+  if (params.module) qs.set("module", params.module);
+  const query = qs.toString();
+  window.location.hash = query ? `#/schedule?${query}` : "#/schedule";
+}
+
 export function navigateToScheduleDate(date: string): void {
-  window.location.hash = `#/schedule?date=${encodeURIComponent(date)}`;
+  navigateToSchedule({ date });
 }
 
 function readHash(): Tab {

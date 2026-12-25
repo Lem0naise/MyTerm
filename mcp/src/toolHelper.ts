@@ -25,6 +25,7 @@ export const SUBTASK = z.object({
   completedAt: z.number().optional(),
   estimateMinutes: z.number().int().positive().optional(),
   plannedDate: YMD.optional(),
+  plannedStartTime: TIME_HHMM.optional(),
   focusDate: YMD.optional(),
   focusOrder: z.number().optional(),
   dismissedDate: YMD.optional(),

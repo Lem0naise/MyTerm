@@ -15,6 +15,7 @@ export interface SubTaskLike {
   completedAt?: number;
   estimateMinutes?: number;
   plannedDate?: string;
+  plannedStartTime?: string;
   focusDate?: string;
   focusOrder?: number;
   dismissedDate?: string;
@@ -559,14 +560,60 @@ export function computeBehindSchedule(
   return { totalCount, totalMinutes, groups };
 }
 
+export interface PlannedWorkItem {
+  kind: "subtask" | "task";
+  key: string; // `${taskId}::${subTaskId}` or taskId
+  taskId: string;
+  subTaskId?: string;
+  title: string;
+  parentTitle?: string;
+  moduleId?: string;
+  moduleName?: string;
+  examId?: string;
+  date: string; // YYYY-MM-DD
+  plannedStartTime?: string; // HH:MM (optional hourly time-block)
+  done: boolean;
+  estimateMinutes: number | null;
+  spentMinutes: number;
+  remainingMinutes: number; // 0 if done; else max(0, est - spent) or 0 if unestimated
+  hasEstimate: boolean;
+  inMyDay: boolean;
+  notes?: string;
+  links?: SubTaskLinkLike[];
+}
+
+export interface StudyPlanDay {
+  date: string;
+  isToday: boolean;
+  isPast: boolean;
+  isBlocked: boolean;
+  blockedLabel?: string;
+  budgetMinutes: number;
+  plannedMinutes: number; // remaining minutes of incomplete filtered items on this day
+  allProjectsPlannedMinutes: number; // remaining minutes across ALL todos on this day
+  otherProjectsPlannedMinutes: number; // max(0, allProjectsPlannedMinutes - plannedMinutes)
+  completedMinutes: number; // estimate (or spent) of completed items on this day
+  unestimatedCount: number; // count of incomplete filtered items without estimateMinutes
+  overBudgetMinutes: number; // budgetMinutes > 0 ? max(0, allProjectsPlannedMinutes - budgetMinutes) : 0
+  exams: ExamLike[];
+  items: PlannedWorkItem[];
+}
+
+export function getBlockedRangeForDate(
+  date: string,
+  blockedRanges: BlockedRangeLike[] = [],
+): BlockedRangeLike | null {
+  for (const range of blockedRanges) {
+    if (date >= range.startDate && date <= range.endDate) return range;
+  }
+  return null;
+}
+
 export function isDateBlocked(
   date: string,
   blockedRanges: BlockedRangeLike[] = [],
 ): boolean {
-  for (const range of blockedRanges) {
-    if (date >= range.startDate && date <= range.endDate) return true;
-  }
-  return false;
+  return getBlockedRangeForDate(date, blockedRanges) !== null;
 }
 
 /** Counts non-blocked study days in `[startDate, endDate)` (excludes exam day). */
@@ -883,4 +930,299 @@ export function planReschedule(
     requiredMinutesPerDay,
     overCapacity,
   };
+}
+
+const MAX_STUDY_PLAN_DAYS = 95;
+const DEFAULT_HORIZON_DAYS = 13;
+const MAX_HORIZON_DAYS = 90;
+
+function matchesExamLink(
+  todo: TodoPlanningLike,
+  examId: string,
+  exam?: ExamLike,
+): boolean {
+  return (
+    todo.examId === examId ||
+    (!todo.examId && Boolean(exam?.moduleId) && todo.moduleId === exam?.moduleId)
+  );
+}
+
+function matchesPlanFilter(
+  todo: TodoPlanningLike,
+  filterExamId: string | undefined,
+  filterModuleId: string | undefined,
+  examById: Map<string, ExamLike>,
+): boolean {
+  if (filterExamId && !matchesExamLink(todo, filterExamId, examById.get(filterExamId))) {
+    return false;
+  }
+  if (filterModuleId && todo.moduleId !== filterModuleId) {
+    return false;
+  }
+  return true;
+}
+
+function comparePlannedItems(a: PlannedWorkItem, b: PlannedWorkItem): number {
+  if (a.done !== b.done) return a.done ? 1 : -1;
+  const aTime = a.plannedStartTime;
+  const bTime = b.plannedStartTime;
+  if (aTime && bTime && aTime !== bTime) return aTime.localeCompare(bTime);
+  if (aTime && !bTime) return -1;
+  if (!aTime && bTime) return 1;
+  return a.title.localeCompare(b.title);
+}
+
+function toSubTaskPlannedItem(
+  todo: TodoPlanningLike,
+  st: SubTaskLike,
+  spent: AggregatedSpent,
+  date: string,
+  today: string,
+  autoFillPlanned: boolean,
+): PlannedWorkItem {
+  const est = positiveEstimate(st.estimateMinutes);
+  const hasEstimate = est > 0;
+  const estimateMinutes = hasEstimate ? Math.round(est) : null;
+  const spentMinutes =
+    spent.bySubTask.get(subTaskSpentKey(todo._id, st.id))?.minutes ?? 0;
+  const remainingMinutes = st.done
+    ? 0
+    : hasEstimate
+      ? Math.max(0, Math.round(est) - spentMinutes)
+      : 0;
+  return {
+    kind: "subtask",
+    key: subTaskSpentKey(todo._id, st.id),
+    taskId: todo._id,
+    subTaskId: st.id,
+    title: st.title,
+    parentTitle: todo.title,
+    moduleId: todo.moduleId,
+    moduleName: todo.moduleName,
+    examId: todo.examId,
+    date,
+    plannedStartTime: st.plannedStartTime,
+    done: st.done,
+    estimateMinutes,
+    spentMinutes,
+    remainingMinutes,
+    hasEstimate,
+    inMyDay: isSubTaskInMyDay(todo, st, today, autoFillPlanned),
+    notes: st.notes,
+    links: st.links,
+  };
+}
+
+export function selectPlannedWorkForDate(
+  todos: TodoPlanningLike[],
+  spent: AggregatedSpent,
+  date: string,
+  today: string,
+  autoFillPlanned = true,
+): PlannedWorkItem[] {
+  const items: PlannedWorkItem[] = [];
+
+  for (const todo of todos) {
+    if (!todo.completed && isSnoozed(todo, date)) continue;
+    const subTasks = todo.subTasks ?? [];
+
+    if (subTasks.length > 0) {
+      for (const st of subTasks) {
+        if (st.plannedDate !== date) continue;
+        items.push(
+          toSubTaskPlannedItem(todo, st, spent, date, today, autoFillPlanned),
+        );
+      }
+      continue;
+    }
+
+    if (todo.dueDate === date || todo.focusDate === date) {
+      const est = positiveEstimate(todo.estimateMinutes);
+      const hasEstimate = est > 0;
+      const estimateMinutes = hasEstimate ? Math.round(est) : null;
+      const spentMinutes = spent.byTask.get(todo._id)?.minutes ?? 0;
+      const done = Boolean(todo.completed);
+      const remainingMinutes = done
+        ? 0
+        : hasEstimate
+          ? Math.max(0, Math.round(est) - spentMinutes)
+          : 0;
+      items.push({
+        kind: "task",
+        key: todo._id,
+        taskId: todo._id,
+        title: todo.title,
+        moduleId: todo.moduleId,
+        moduleName: todo.moduleName,
+        examId: todo.examId,
+        date,
+        done,
+        estimateMinutes,
+        spentMinutes,
+        remainingMinutes,
+        hasEstimate,
+        inMyDay: !done && !isSnoozed(todo, today) && todo.focusDate === today,
+      });
+    }
+  }
+
+  return items.sort(comparePlannedItems);
+}
+
+export function selectUnscheduledSubTasks(
+  todos: TodoPlanningLike[],
+  spent: AggregatedSpent,
+  today: string,
+  filters?: { examId?: string; moduleId?: string; exams?: ExamLike[] },
+): PlannedWorkItem[] {
+  const examById = new Map((filters?.exams ?? []).map((e) => [e._id, e]));
+  const items: PlannedWorkItem[] = [];
+
+  for (const todo of todos) {
+    if (todo.completed || isSnoozed(todo, today)) continue;
+    if (!matchesPlanFilter(todo, filters?.examId, filters?.moduleId, examById)) {
+      continue;
+    }
+    for (const st of todo.subTasks ?? []) {
+      if (st.done || st.plannedDate) continue;
+      items.push(toSubTaskPlannedItem(todo, st, spent, "", today, true));
+    }
+  }
+
+  return items;
+}
+
+export function computeDefaultPlanHorizon(
+  exams: ExamLike[],
+  todos: TodoPlanningLike[],
+  today: string,
+): { startDate: string; endDate: string } {
+  const minEnd = addDaysYmd(today, DEFAULT_HORIZON_DAYS);
+  const maxEnd = addDaysYmd(today, MAX_HORIZON_DAYS);
+  let endDate = minEnd;
+
+  for (const exam of exams) {
+    if (exam.date >= today && exam.date > endDate) {
+      endDate = exam.date;
+    }
+  }
+
+  for (const todo of todos) {
+    if (todo.completed) continue;
+    for (const st of todo.subTasks ?? []) {
+      if (!st.done && st.plannedDate && st.plannedDate >= today && st.plannedDate > endDate) {
+        endDate = st.plannedDate;
+      }
+    }
+  }
+
+  if (endDate > maxEnd) endDate = maxEnd;
+  return { startDate: today, endDate };
+}
+
+export function buildStudyPlanDays(options: {
+  startDate: string;
+  endDate: string;
+  todos: TodoPlanningLike[];
+  exams: ExamLike[];
+  spent: AggregatedSpent;
+  planning?: PlanningConfigLike | null;
+  today: string;
+  filterExamId?: string;
+  filterModuleId?: string;
+}): StudyPlanDay[] {
+  const {
+    startDate,
+    endDate,
+    todos,
+    exams,
+    spent,
+    planning,
+    today,
+    filterExamId,
+    filterModuleId,
+  } = options;
+
+  if (startDate > endDate) return [];
+
+  const blockedRanges = planning?.blockedRanges ?? [];
+  const autoFillPlanned = planning?.autoFillPlannedToMyDay ?? true;
+  const hasFilter = Boolean(filterExamId || filterModuleId);
+  const examById = new Map(exams.map((e) => [e._id, e]));
+  const todoById = new Map(todos.map((t) => [t._id, t]));
+  const examsByDate = new Map<string, ExamLike[]>();
+  for (const exam of exams) {
+    const list = examsByDate.get(exam.date) ?? [];
+    list.push(exam);
+    examsByDate.set(exam.date, list);
+  }
+
+  const days: StudyPlanDay[] = [];
+  let cursor = startDate;
+  for (let i = 0; i < MAX_STUDY_PLAN_DAYS && cursor <= endDate; i++) {
+    const blockedRange = getBlockedRangeForDate(cursor, blockedRanges);
+    const budgetMinutes = getEffectiveDailyBudget(planning, cursor);
+    const allItems = selectPlannedWorkForDate(
+      todos,
+      spent,
+      cursor,
+      today,
+      autoFillPlanned,
+    );
+    const filteredItems = hasFilter
+      ? allItems.filter((item) => {
+          const todo = todoById.get(item.taskId);
+          return todo
+            ? matchesPlanFilter(todo, filterExamId, filterModuleId, examById)
+            : false;
+        })
+      : allItems;
+
+    let allProjectsPlannedMinutes = 0;
+    for (const item of allItems) {
+      if (!item.done) allProjectsPlannedMinutes += item.remainingMinutes;
+    }
+
+    let plannedMinutes = 0;
+    let completedMinutes = 0;
+    let unestimatedCount = 0;
+    for (const item of filteredItems) {
+      if (item.done) {
+        completedMinutes += item.estimateMinutes ?? item.spentMinutes;
+      } else {
+        plannedMinutes += item.remainingMinutes;
+        if (!item.hasEstimate) unestimatedCount++;
+      }
+    }
+
+    const otherProjectsPlannedMinutes = Math.max(
+      0,
+      allProjectsPlannedMinutes - plannedMinutes,
+    );
+    const overBudgetMinutes =
+      budgetMinutes > 0
+        ? Math.max(0, allProjectsPlannedMinutes - budgetMinutes)
+        : 0;
+
+    days.push({
+      date: cursor,
+      isToday: cursor === today,
+      isPast: cursor < today,
+      isBlocked: blockedRange !== null,
+      blockedLabel: blockedRange?.label,
+      budgetMinutes,
+      plannedMinutes,
+      allProjectsPlannedMinutes,
+      otherProjectsPlannedMinutes,
+      completedMinutes,
+      unestimatedCount,
+      overBudgetMinutes,
+      exams: examsByDate.get(cursor) ?? [],
+      items: filteredItems,
+    });
+
+    cursor = addDaysYmd(cursor, 1);
+  }
+
+  return days;
 }

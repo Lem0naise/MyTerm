@@ -18,7 +18,7 @@ describe("MyTerm MCP server", () => {
     };
 
     const tools = Object.keys(server._registeredTools);
-    expect(tools.length).toBe(50);
+    expect(tools.length).toBe(51);
     expect(tools).toContain("get_daily_briefing");
     expect(tools).toContain("get_timetable_day");
     expect(tools).toContain("get_timetable_range");
@@ -37,6 +37,7 @@ describe("MyTerm MCP server", () => {
     expect(tools).toContain("update_exam");
     expect(tools).toContain("delete_exam");
     expect(tools).toContain("get_planning_settings");
+    expect(tools).toContain("get_study_plan");
     expect(tools).toContain("update_planning_settings");
     expect(tools).toContain("reschedule_subtasks");
     expect(tools).toContain("carry_over_my_day");
@@ -161,7 +162,7 @@ describe("MyTerm MCP server", () => {
 
     const listed = await rpc("tools/list");
     const tools = listed.result?.tools as { name: string }[];
-    expect(tools.length).toBe(50);
+    expect(tools.length).toBe(51);
 
     const called = await rpc("tools/call", {
       name: "get_daily_briefing",

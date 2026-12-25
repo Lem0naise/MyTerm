@@ -466,6 +466,7 @@ function MainAppBody({
           <TodayView
             onGoToTodos={() => setActiveTab("todos")}
             onGoToExams={() => setActiveTab("exams")}
+            onStartPomo={handleStartPomo}
           />
         )}
         {activeTab === "todos" && (

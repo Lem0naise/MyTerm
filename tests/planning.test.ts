@@ -2,17 +2,22 @@ import { describe, expect, it } from "vitest";
 import { diffDaysYmd } from "../convex/lib/dates";
 import {
   aggregateSpent,
+  buildStudyPlanDays,
   computeBehindSchedule,
+  computeDefaultPlanHorizon,
   computeExamCountdowns,
   computeProjectProgress,
   computeSubTaskProgress,
   countAvailableStudyDays,
   effectiveTodoEstimate,
+  getBlockedRangeForDate,
   getEffectiveDailyBudget,
   isDateBlocked,
   planReschedule,
   selectCarryOverEntries,
   selectMyDayEntries,
+  selectPlannedWorkForDate,
+  selectUnscheduledSubTasks,
   subTaskSpentKey,
   type ExamLike,
   type PlanningConfigLike,
@@ -415,5 +420,203 @@ describe("convex/lib/planning budgets, exams, and rescheduler", () => {
     expect(plan.availableStudyDays).toBe(2);
     expect(plan.requiredMinutesPerDay).toBe(180);
     expect(plan.moves.every((m) => m.toDate < "2026-10-12")).toBe(true);
+  });
+});
+
+describe("study plan engine", () => {
+  const exams: ExamLike[] = [
+    { _id: "e1", moduleId: "m1", title: "Algorithms Final", date: "2026-10-15" },
+    { _id: "e2", moduleId: "m2", title: "History Essay Exam", date: "2026-10-20" },
+  ];
+
+  const planning: PlanningConfigLike = {
+    defaultDailyBudgetMinutes: 120,
+    dailyBudgets: [{ date: "2026-10-11", minutes: 60 }],
+    blockedRanges: [
+      { id: "b1", startDate: "2026-10-12", endDate: "2026-10-13", label: "Field trip" },
+    ],
+    autoFillPlannedToMyDay: true,
+  };
+
+  it("finds blocked range for a date", () => {
+    expect(getBlockedRangeForDate("2026-10-12", planning.blockedRanges)?.label).toBe("Field trip");
+    expect(getBlockedRangeForDate("2026-10-14", planning.blockedRanges)).toBeNull();
+  });
+
+  it("selects planned subtasks (including done & completed parent) and deduplicated standalone tasks, sorted properly", () => {
+    const todos: TodoPlanningLike[] = [
+      {
+        _id: "p1",
+        title: "Algo Revision",
+        moduleId: "m1",
+        completed: true,
+        subTasks: [
+          { id: "s1", title: "Done step", done: true, plannedDate: "2026-10-10", estimateMinutes: 45 },
+          { id: "s2", title: "Timed late", done: false, plannedDate: "2026-10-10", plannedStartTime: "14:00", estimateMinutes: 60 },
+          { id: "s3", title: "Untimed A", done: false, plannedDate: "2026-10-10" },
+          { id: "s4", title: "Timed early", done: false, plannedDate: "2026-10-10", plannedStartTime: "09:30", estimateMinutes: 30 },
+        ],
+      },
+      {
+        _id: "t1",
+        title: "Standalone Task",
+        moduleId: "m2",
+        dueDate: "2026-10-10",
+        focusDate: "2026-10-10",
+        estimateMinutes: 50,
+      },
+      {
+        _id: "t2",
+        title: "Snoozed Task",
+        dueDate: "2026-10-10",
+        snoozedUntil: "2026-10-12",
+      },
+    ];
+    const spent = aggregateSpent([
+      { minutes: 10, topic: "Algo", taskId: "p1", subTaskId: "s4" },
+    ]);
+
+    const items = selectPlannedWorkForDate(todos, spent, "2026-10-10", "2026-10-10");
+    expect(items.map((i) => i.title)).toEqual([
+      "Timed early",
+      "Timed late",
+      "Standalone Task",
+      "Untimed A",
+      "Done step",
+    ]);
+    expect(items[0]).toMatchObject({
+      kind: "subtask",
+      plannedStartTime: "09:30",
+      estimateMinutes: 30,
+      spentMinutes: 10,
+      remainingMinutes: 20,
+      hasEstimate: true,
+    });
+    expect(items[3]).toMatchObject({
+      kind: "subtask",
+      hasEstimate: false,
+      remainingMinutes: 0,
+    });
+    expect(items[4]).toMatchObject({
+      done: true,
+      remainingMinutes: 0,
+    });
+    expect(items.filter((i) => i.taskId === "t1")).toHaveLength(1);
+  });
+
+  it("selects unscheduled subtasks matching exam/module linking rules", () => {
+    const todos: TodoPlanningLike[] = [
+      {
+        _id: "p1",
+        title: "Explicit Exam",
+        examId: "e1",
+        subTasks: [
+          { id: "a", title: "Unscheduled 1", done: false },
+          { id: "b", title: "Scheduled", done: false, plannedDate: "2026-10-11" },
+          { id: "c", title: "Done", done: true },
+        ],
+      },
+      {
+        _id: "p2",
+        title: "Module Linked Exam",
+        moduleId: "m1",
+        subTasks: [{ id: "d", title: "Unscheduled 2", done: false }],
+      },
+      {
+        _id: "p3",
+        title: "Explicit Other Exam Same Module",
+        moduleId: "m1",
+        examId: "e2",
+        subTasks: [{ id: "e", title: "Should not match e1", done: false }],
+      },
+    ];
+
+    const filtered = selectUnscheduledSubTasks(todos, aggregateSpent([]), "2026-10-10", {
+      examId: "e1",
+      exams,
+    });
+    expect(filtered.map((i) => i.title)).toEqual(["Unscheduled 1", "Unscheduled 2"]);
+  });
+
+  it("computes default plan horizon clamped to 90 days", () => {
+    const h1 = computeDefaultPlanHorizon([], [], "2026-10-10");
+    expect(h1).toEqual({ startDate: "2026-10-10", endDate: "2026-10-23" });
+
+    const h2 = computeDefaultPlanHorizon(
+      exams,
+      [
+        {
+          _id: "p1",
+          title: "Far",
+          subTasks: [{ id: "s1", title: "Step", done: false, plannedDate: "2026-11-05" }],
+        },
+      ],
+      "2026-10-10",
+    );
+    expect(h2).toEqual({ startDate: "2026-10-10", endDate: "2026-11-05" });
+
+    const h3 = computeDefaultPlanHorizon(
+      [{ _id: "far", title: "Far Exam", date: "2027-06-01" }],
+      [],
+      "2026-10-10",
+    );
+    expect(h3).toEqual({ startDate: "2026-10-10", endDate: "2027-01-08" });
+  });
+
+  it("builds study plan days with accurate filtered vs total load and over-budget tracking", () => {
+    const todos: TodoPlanningLike[] = [
+      {
+        _id: "p1",
+        title: "Algo",
+        examId: "e1",
+        moduleId: "m1",
+        subTasks: [
+          { id: "s1", title: "Trees", done: false, plannedDate: "2026-10-11", estimateMinutes: 40 },
+          { id: "s2", title: "Notes", done: false, plannedDate: "2026-10-11" },
+          { id: "s3", title: "Graphs", done: true, plannedDate: "2026-10-11", estimateMinutes: 30 },
+        ],
+      },
+      {
+        _id: "p2",
+        title: "History",
+        examId: "e2",
+        moduleId: "m2",
+        subTasks: [
+          { id: "h1", title: "Read", done: false, plannedDate: "2026-10-11", estimateMinutes: 50 },
+        ],
+      },
+    ];
+
+    const days = buildStudyPlanDays({
+      startDate: "2026-10-10",
+      endDate: "2026-10-12",
+      todos,
+      exams,
+      spent: aggregateSpent([]),
+      planning,
+      today: "2026-10-10",
+      filterExamId: "e1",
+    });
+
+    expect(days).toHaveLength(3);
+    expect(days[0]).toMatchObject({ date: "2026-10-10", isToday: true, isBlocked: false, budgetMinutes: 120 });
+    expect(days[1]).toMatchObject({
+      date: "2026-10-11",
+      isToday: false,
+      isPast: false,
+      isBlocked: false,
+      budgetMinutes: 60,
+      plannedMinutes: 40,
+      allProjectsPlannedMinutes: 90,
+      otherProjectsPlannedMinutes: 50,
+      completedMinutes: 30,
+      unestimatedCount: 1,
+      overBudgetMinutes: 30,
+    });
+    expect(days[2]).toMatchObject({
+      date: "2026-10-12",
+      isBlocked: true,
+      blockedLabel: "Field trip",
+    });
   });
 });

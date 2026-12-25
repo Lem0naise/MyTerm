@@ -35,6 +35,7 @@ const QUERY_OPS = {
   getTaskFocusSummary: internal.mcpBridge.getTaskFocusSummary,
   listExams: internal.mcpBridge.listExams,
   getPlanningSettings: internal.mcpBridge.getPlanningSettings,
+  getStudyPlan: internal.mcpBridge.getStudyPlan,
 } as const;
 
 const MUTATION_OPS = {

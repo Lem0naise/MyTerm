@@ -812,6 +812,9 @@ function SubTaskWorkspaceRow({
     subTask.estimateMinutes ? String(subTask.estimateMinutes) : "",
   );
   const [plannedDate, setPlannedDate] = useState(subTask.plannedDate ?? "");
+  const [plannedStartTime, setPlannedStartTime] = useState(
+    subTask.plannedStartTime ?? "",
+  );
   const [notes, setNotes] = useState(subTask.notes ?? "");
   const [links, setLinks] = useState<SubTaskLink[]>(subTask.links ?? []);
   const [newLinkLabel, setNewLinkLabel] = useState("");
@@ -822,6 +825,7 @@ function SubTaskWorkspaceRow({
       setTitle(subTask.title);
       setEst(subTask.estimateMinutes ? String(subTask.estimateMinutes) : "");
       setPlannedDate(subTask.plannedDate ?? "");
+      setPlannedStartTime(subTask.plannedStartTime ?? "");
       setNotes(subTask.notes ?? "");
       setLinks(subTask.links ?? []);
       setNewLinkLabel("");
@@ -856,6 +860,9 @@ function SubTaskWorkspaceRow({
           ? Math.round(parsedEst)
           : null,
       plannedDate: plannedDate.trim() || null,
+      plannedStartTime: plannedDate.trim()
+        ? plannedStartTime.trim() || null
+        : null,
       notes: notes.trim() || null,
       links: finalLinks.length > 0 ? finalLinks : null,
     });
@@ -963,6 +970,12 @@ function SubTaskWorkspaceRow({
                 {dateState === "today"
                   ? "Today"
                   : formatShortDate(subTask.plannedDate)}
+              </span>
+            )}
+            {subTask.plannedStartTime && (
+              <span className="inline-flex items-center gap-1 rounded bg-mint-100 px-1.5 py-0.5 text-[10px] font-bold text-mint-600">
+                <ClockIcon className="h-3 w-3" />
+                {subTask.plannedStartTime}
               </span>
             )}
           </div>
@@ -1149,6 +1162,32 @@ function SubTaskWorkspaceRow({
                     Clear
                   </button>
                 )}
+              </div>
+              <div className="mt-2">
+                <label className="mb-1 block text-[9px] font-bold uppercase tracking-wider text-stone-400">
+                  Start time
+                </label>
+                <div className="flex gap-1.5">
+                  <input
+                    type="time"
+                    value={plannedStartTime}
+                    onChange={(e) => {
+                      const next = e.target.value;
+                      if (next && !plannedDate.trim()) setPlannedDate(today);
+                      setPlannedStartTime(next);
+                    }}
+                    className="min-w-0 flex-1 rounded-lg border border-cream-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-stone-700 focus:border-rose-300 focus:outline-none focus:ring-1 focus:ring-rose-300"
+                  />
+                  {plannedStartTime && (
+                    <button
+                      type="button"
+                      onClick={() => setPlannedStartTime("")}
+                      className="rounded-lg bg-rose-50 px-2 py-1 text-[10px] font-bold text-rose-500 hover:bg-rose-100"
+                    >
+                      Clear
+                    </button>
+                  )}
+                </div>
               </div>
             </div>
           </div>

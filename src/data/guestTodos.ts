@@ -164,9 +164,15 @@ export function applySubTaskPatch(
   if (patch.plannedDate !== undefined) {
     const planned = patch.plannedDate?.trim() || undefined;
     updated.plannedDate = planned;
+    if (!planned && patch.plannedStartTime === undefined) {
+      updated.plannedStartTime = undefined;
+    }
     if (planned && updated.dismissedDate === planned) {
       updated.dismissedDate = undefined;
     }
+  }
+  if (patch.plannedStartTime !== undefined) {
+    updated.plannedStartTime = patch.plannedStartTime?.trim() || undefined;
   }
   if (patch.focusDate !== undefined) {
     const focus = patch.focusDate?.trim() || undefined;
@@ -328,31 +334,48 @@ export function applyCarryOverFocus(
   });
 }
 
-/** Pure reschedule application updating sub-task planned dates. */
+/** Pure reschedule application updating sub-task planned dates (and optional times). */
 export function applyRescheduleMoves(
   todos: Todo[],
-  moves: { id: string; subTaskId: string; plannedDate: string }[],
+  moves: {
+    id: string;
+    subTaskId: string;
+    plannedDate: string;
+    plannedStartTime?: string | null;
+  }[],
 ): Todo[] {
-  const byTodo = new Map<string, Map<string, string>>();
+  const byTodo = new Map<
+    string,
+    Map<string, { plannedDate: string; plannedStartTime?: string | null }>
+  >();
   for (const move of moves) {
-    const map = byTodo.get(move.id) ?? new Map<string, string>();
-    map.set(move.subTaskId, move.plannedDate);
+    const map =
+      byTodo.get(move.id) ??
+      new Map<string, { plannedDate: string; plannedStartTime?: string | null }>();
+    map.set(move.subTaskId, {
+      plannedDate: move.plannedDate,
+      plannedStartTime: move.plannedStartTime,
+    });
     byTodo.set(move.id, map);
   }
   return todos.map((todo) => {
-    const dateMap = byTodo.get(todo._id);
-    if (!dateMap || !todo.subTasks) return todo;
+    const moveMap = byTodo.get(todo._id);
+    if (!moveMap || !todo.subTasks) return todo;
     return {
       ...todo,
       subTasks: todo.subTasks.map((s) => {
-        const plannedDate = dateMap.get(s.id);
-        if (!plannedDate) return s;
-        return {
+        const move = moveMap.get(s.id);
+        if (!move) return s;
+        const updated: SubTask = {
           ...s,
-          plannedDate,
+          plannedDate: move.plannedDate,
           dismissedDate:
-            s.dismissedDate === plannedDate ? undefined : s.dismissedDate,
+            s.dismissedDate === move.plannedDate ? undefined : s.dismissedDate,
         };
+        if (move.plannedStartTime !== undefined) {
+          updated.plannedStartTime = move.plannedStartTime?.trim() || undefined;
+        }
+        return updated;
       }),
     };
   });
@@ -524,7 +547,14 @@ export function useGuestTodos(active: boolean) {
   );
 
   const applyReschedule = useCallback(
-    (moves: { id: string; subTaskId: string; plannedDate: string }[]) => {
+    (
+      moves: {
+        id: string;
+        subTaskId: string;
+        plannedDate: string;
+        plannedStartTime?: string | null;
+      }[],
+    ) => {
       guestTodoStore.set((prev) => applyRescheduleMoves(prev, moves));
     },
     [],

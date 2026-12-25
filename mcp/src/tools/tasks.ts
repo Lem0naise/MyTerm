@@ -8,6 +8,7 @@ import {
   READ_ONLY,
   registerJsonTool,
   SUBTASK,
+  TIME_HHMM,
   WRITE_CREATE,
   WRITE_IDEMPOTENT,
   YMD,
@@ -140,7 +141,7 @@ export function registerTaskTools(server: McpServer, bridge: ConvexBridge) {
     "update_subtasks",
     {
       description:
-        "Manage sub-tasks on a task/project: action='add' (title + optional metadata), 'update' (patch one sub-task's title/done/estimateMinutes/plannedDate/focusDate/dismissedDate/notes/links), 'toggle' (subTaskId, optional done), 'reorder' (orderedSubTaskIds), 'remove' (subTaskId), or 'replace' (full subTasks array). Does NOT auto-complete the parent task when all sub-tasks are done.",
+        "Manage sub-tasks on a task/project: action='add' (title + optional metadata), 'update' (patch one sub-task's title/done/estimateMinutes/plannedDate/plannedStartTime/focusDate/dismissedDate/notes/links), 'toggle' (subTaskId, optional done), 'reorder' (orderedSubTaskIds), 'remove' (subTaskId), or 'replace' (full subTasks array). Does NOT auto-complete the parent task when all sub-tasks are done.",
       inputSchema: z.object({
         id: z.string().min(1),
         action: z.enum(["add", "update", "toggle", "reorder", "remove", "replace"]),
@@ -149,6 +150,7 @@ export function registerTaskTools(server: McpServer, bridge: ConvexBridge) {
         done: z.boolean().optional(),
         estimateMinutes: z.number().int().positive().nullable().optional(),
         plannedDate: YMD.nullable().optional(),
+        plannedStartTime: TIME_HHMM.nullable().optional(),
         focusDate: YMD.nullable().optional(),
         dismissedDate: YMD.nullable().optional(),
         notes: z.string().nullable().optional(),

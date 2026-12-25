@@ -257,6 +257,26 @@ describe("guest sub-task and planning operations", () => {
     ]);
     expect(rescheduled[0].subTasks?.[0].plannedDate).toBe("2026-03-15");
 
+    const timed = applySubTaskPatch(rescheduled[0].subTasks![0], {
+      plannedStartTime: "09:30",
+    });
+    expect(timed.plannedStartTime).toBe("09:30");
+
+    const movedKeepingTime = applyRescheduleMoves(
+      [{ ...rescheduled[0], subTasks: [timed] }],
+      [{ id: "t1", subTaskId: "a", plannedDate: "2026-03-16" }],
+    );
+    expect(movedKeepingTime[0].subTasks?.[0].plannedStartTime).toBe("09:30");
+
+    const movedClearingTime = applyRescheduleMoves(movedKeepingTime, [
+      { id: "t1", subTaskId: "a", plannedDate: "2026-03-17", plannedStartTime: null },
+    ]);
+    expect(movedClearingTime[0].subTasks?.[0].plannedStartTime).toBeUndefined();
+
+    const dateCleared = applySubTaskPatch(timed, { plannedDate: null });
+    expect(dateCleared.plannedDate).toBeUndefined();
+    expect(dateCleared.plannedStartTime).toBeUndefined();
+
     const dismissed = applyCarryOverFocus(
       rescheduled,
       "dismiss",

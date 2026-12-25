@@ -98,6 +98,7 @@ export default defineSchema({
       completedAt: v.optional(v.number()),
       estimateMinutes: v.optional(v.number()),
       plannedDate: v.optional(v.string()),
+      plannedStartTime: v.optional(v.string()),
       focusDate: v.optional(v.string()),
       focusOrder: v.optional(v.number()),
       dismissedDate: v.optional(v.string()),

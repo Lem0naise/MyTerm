@@ -26,6 +26,7 @@ export const SUBTASK_ITEM_VALIDATOR = v.object({
   completedAt: v.optional(v.number()),
   estimateMinutes: v.optional(v.number()),
   plannedDate: v.optional(v.string()),
+  plannedStartTime: v.optional(v.string()),
   focusDate: v.optional(v.string()),
   focusOrder: v.optional(v.number()),
   dismissedDate: v.optional(v.string()),
@@ -54,11 +55,23 @@ function normalizeEstimate(minutes: number | null | undefined): number | undefin
   return Math.round(minutes);
 }
 
+const TIME_HHMM_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
+
 function optionalDate(value: string | null, field: string): string | undefined {
   if (value === null) return undefined;
   const trimmed = value.trim();
   if (!trimmed) return undefined;
   if (!isYmd(trimmed)) throw new Error(`Invalid ${field}`);
+  return trimmed;
+}
+
+function optionalTime(value: string | null, field: string): string | undefined {
+  if (value === null) return undefined;
+  const trimmed = value.trim();
+  if (!trimmed) return undefined;
+  if (!TIME_HHMM_RE.test(trimmed)) {
+    throw new Error(`Invalid ${field} (expected HH:MM)`);
+  }
   return trimmed;
 }
 
@@ -156,6 +169,7 @@ export interface TodoSubTask {
   completedAt?: number;
   estimateMinutes?: number;
   plannedDate?: string;
+  plannedStartTime?: string;
   focusDate?: string;
   focusOrder?: number;
   dismissedDate?: string;
@@ -205,6 +219,15 @@ export function sanitizeSubTasks(
       throw new Error(`Invalid sub-task ${field} (expected YYYY-MM-DD)`);
     };
 
+    const cleanTime = (val: string | undefined, field: string) => {
+      if (!val) return undefined;
+      const trimmed = val.trim();
+      if (!trimmed) return undefined;
+      if (TIME_HHMM_RE.test(trimmed)) return trimmed;
+      if (lenient) return undefined;
+      throw new Error(`Invalid sub-task ${field} (expected HH:MM)`);
+    };
+
     const out: TodoSubTask = { id, title, done };
     if (completedAt !== undefined) out.completedAt = completedAt;
 
@@ -213,6 +236,9 @@ export function sanitizeSubTasks(
 
     const plannedDate = cleanDate(st.plannedDate, "plannedDate");
     if (plannedDate) out.plannedDate = plannedDate;
+
+    const plannedStartTime = cleanTime(st.plannedStartTime, "plannedStartTime");
+    if (plannedStartTime) out.plannedStartTime = plannedStartTime;
 
     const focusDate = cleanDate(st.focusDate, "focusDate");
     if (focusDate) out.focusDate = focusDate;
@@ -497,6 +523,7 @@ export async function patchSubTaskForUser(
     done?: boolean;
     estimateMinutes?: number | null;
     plannedDate?: string | null;
+    plannedStartTime?: string | null;
     focusDate?: string | null;
     dismissedDate?: string | null;
     notes?: string | null;
@@ -529,9 +556,18 @@ export async function patchSubTaskForUser(
   if (args.plannedDate !== undefined) {
     const planned = optionalDate(args.plannedDate, "planned date");
     updated.plannedDate = planned;
+    if (!planned && args.plannedStartTime === undefined) {
+      updated.plannedStartTime = undefined;
+    }
     if (planned && updated.dismissedDate === planned) {
       updated.dismissedDate = undefined;
     }
+  }
+  if (args.plannedStartTime !== undefined) {
+    updated.plannedStartTime = optionalTime(
+      args.plannedStartTime,
+      "planned start time",
+    );
   }
   if (args.focusDate !== undefined) {
     const focus = optionalDate(args.focusDate, "focus date");
@@ -753,33 +789,55 @@ export async function carryOverFocusForUser(
 export async function applyRescheduleForUser(
   ctx: MutationCtx,
   userId: Id<"users">,
-  moves: { id: Id<"todos">; subTaskId: string; plannedDate: string }[],
+  moves: {
+    id: Id<"todos">;
+    subTaskId: string;
+    plannedDate: string;
+    plannedStartTime?: string | null;
+  }[],
 ) {
-  const byTodo = new Map<Id<"todos">, Map<string, string>>();
+  const byTodo = new Map<
+    Id<"todos">,
+    Map<string, { plannedDate: string; plannedStartTime?: string | null }>
+  >();
   for (const move of moves) {
     if (!isYmd(move.plannedDate)) {
       throw new Error(`Invalid plannedDate: ${move.plannedDate}`);
     }
-    const map = byTodo.get(move.id) ?? new Map<string, string>();
-    map.set(move.subTaskId, move.plannedDate);
+    const normalizedTime =
+      move.plannedStartTime !== undefined
+        ? (optionalTime(move.plannedStartTime, "planned start time") ?? null)
+        : undefined;
+    const map =
+      byTodo.get(move.id) ??
+      new Map<string, { plannedDate: string; plannedStartTime?: string | null }>();
+    map.set(move.subTaskId, {
+      plannedDate: move.plannedDate,
+      plannedStartTime: normalizedTime,
+    });
     byTodo.set(move.id, map);
   }
 
   let applied = 0;
-  for (const [id, dateBySubId] of byTodo) {
+  for (const [id, moveBySubId] of byTodo) {
     const todo = await ctx.db.get(id);
     if (!todo || todo.userId !== userId || !todo.subTasks) continue;
     let changed = false;
     const next = todo.subTasks.map((s) => {
-      const newDate = dateBySubId.get(s.id);
-      if (!newDate) return s;
+      const move = moveBySubId.get(s.id);
+      if (!move) return s;
       changed = true;
       applied++;
-      return {
+      const updated: TodoSubTask = {
         ...s,
-        plannedDate: newDate,
-        dismissedDate: s.dismissedDate === newDate ? undefined : s.dismissedDate,
+        plannedDate: move.plannedDate,
+        dismissedDate:
+          s.dismissedDate === move.plannedDate ? undefined : s.dismissedDate,
       };
+      if (move.plannedStartTime !== undefined) {
+        updated.plannedStartTime = move.plannedStartTime ?? undefined;
+      }
+      return updated;
     });
     if (changed) await ctx.db.patch(id, { subTasks: next });
   }
@@ -943,6 +1001,7 @@ export const patchSubTask = mutation({
     done: v.optional(v.boolean()),
     estimateMinutes: v.optional(v.union(v.number(), v.null())),
     plannedDate: CLEARABLE_STRING,
+    plannedStartTime: CLEARABLE_STRING,
     focusDate: CLEARABLE_STRING,
     dismissedDate: CLEARABLE_STRING,
     notes: CLEARABLE_STRING,
@@ -1050,6 +1109,7 @@ export const applyReschedule = mutation({
         id: v.id("todos"),
         subTaskId: v.string(),
         plannedDate: v.string(),
+        plannedStartTime: CLEARABLE_STRING,
       }),
     ),
   },

@@ -4,12 +4,14 @@ import { TasksPanel } from "./TasksPanel";
 import { useGuest } from "../../hooks/useGuestMode";
 import { useExams } from "../../data/useExams";
 import { useTodos } from "../../data/useTodos";
-import { usePomoSessions } from "../../data/usePomoSessions";
+import { usePlanning } from "../../data/usePlanning";
+import { useAggregatedSpent, usePomoSessions } from "../../data/usePomoSessions";
 import { useDailyGoal } from "../../data/useDailyGoal";
 import { formatLocalYmd } from "../../lib/date";
 import { getTodayTotal } from "../../lib/pomo";
 import {
   computeBehindSchedule,
+  selectPlannedWorkForDate,
   todoCounts,
   type ExamCountdown,
 } from "../../lib/tasks";
@@ -44,6 +46,8 @@ export function CombinedView({
   const { exams } = useExams();
   const { todos } = useTodos({ includeCompleted: false });
   const { sessions } = usePomoSessions();
+  const spent = useAggregatedSpent();
+  const { planning } = usePlanning();
   const { goal } = useDailyGoal(todayStr);
   const counts = todoCounts(todos, todayStr);
   const behindSchedule = useMemo(
@@ -57,6 +61,17 @@ export function CombinedView({
   const hasExamToday = useMemo(
     () => exams.some((exam) => exam.date === todayStr),
     [exams, todayStr],
+  );
+  const hasTimeBlockedToday = useMemo(
+    () =>
+      selectPlannedWorkForDate(
+        todos ?? [],
+        spent,
+        todayStr,
+        todayStr,
+        planning.autoFillPlannedToMyDay,
+      ).some((item) => Boolean(item.plannedStartTime)),
+    [todos, spent, todayStr, planning.autoFillPlannedToMyDay],
   );
   const focusedMinutes = getTodayTotal(sessions, todayStr);
 
@@ -150,7 +165,7 @@ export function CombinedView({
       <div className="mx-auto max-w-5xl px-4 pb-6 xl:max-w-7xl">
         <div className="flex flex-col gap-4 lg:flex-row">
           <div className="lg:w-[55%]">
-            {isGuest && !hasExamToday ? (
+            {isGuest && !hasExamToday && !hasTimeBlockedToday ? (
               <div className="rounded-2xl border border-cream-200 bg-white">
                 <EmptyState
                   title="Sign in to see your timetable"
@@ -163,6 +178,7 @@ export function CombinedView({
                 now={now}
                 onGoToSchedule={onGoToSchedule}
                 onGoToExams={onGoToExams}
+                onStartPomo={onStartPomo}
               />
             )}
           </div>

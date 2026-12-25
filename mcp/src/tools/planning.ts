@@ -106,6 +106,24 @@ export function registerPlanningTools(server: McpServer, bridge: ConvexBridge) {
 
   registerJsonTool(
     server,
+    "get_study_plan",
+    {
+      description:
+        "Get the day-by-day study plan across a date range (max 62 days), including planned sub-tasks and standalone tasks per day, daily budget/load/over-budget status, blocked ranges, exams, and unscheduled sub-tasks. Optionally filter by examId or moduleId.",
+      inputSchema: z.object({
+        startDate: YMD.describe("Inclusive start date (YYYY-MM-DD)"),
+        endDate: YMD.describe("Inclusive end date (YYYY-MM-DD)"),
+        today: YMD.describe("User's local today date (YYYY-MM-DD)"),
+        examId: z.string().min(1).optional(),
+        moduleId: z.string().min(1).optional(),
+      }),
+      annotations: READ_ONLY,
+    },
+    (args) => bridge.call("getStudyPlan", compact(args)),
+  );
+
+  registerJsonTool(
+    server,
     "update_planning_settings",
     {
       description:
